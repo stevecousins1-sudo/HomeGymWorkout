@@ -2,6 +2,7 @@ import { useState, useCallback, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MOVEMENTS, searchMovements } from '../../data/movements';
 import MovementForm from '../../components/MovementForm/MovementForm';
+import { resolveUnit } from '../../utils';
 import styles from './Movements.module.css';
 
 const CATEGORIES = ['All', 'Chest', 'Back', 'Legs', 'Shoulders', 'Arms', 'Core'];
@@ -26,10 +27,19 @@ function UnitToggle({ name, unit, onToggle }) {
 }
 
 export default function Movements() {
-  const { unitPrefs, globalUnit, setUnitPref, setGlobalUnit, customMovements, addCustomMovement, deleteCustomMovement } = useApp();
+  const { unitPrefs, globalUnit, setUnitPref, setGlobalUnit, customMovements, addCustomMovement, updateCustomMovement, deleteCustomMovement } = useApp();
   const [filter, setFilter] = useState('All');
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState(null);
+  // The unit picked for everything; nothing is highlighted until one has been,
+  // because the defaults are a mix (barbell lifts in kg, the rest in lb).
+  const chosenUnit = unitPrefs['*'] ?? (globalUnit === 'kg' ? 'kg' : null);
+
+  function closeForm() {
+    setAdding(false);
+    setEditing(null);
+  }
 
   const handleToggle = useCallback((name, unit) => {
     setUnitPref(name, unit);
@@ -44,9 +54,10 @@ export default function Movements() {
   }, [allMovements, filter, search]);
 
   function handleSave(movement, unit) {
-    addCustomMovement(movement);
+    if (editing) updateCustomMovement(editing.name, movement);
+    else addCustomMovement(movement);
     setUnitPref(movement.name, unit);
-    setAdding(false);
+    closeForm();
   }
 
   return (
@@ -56,13 +67,13 @@ export default function Movements() {
           <div className={styles.heading}>Movements</div>
           <div className={styles.globalToggle}>
             <button
-              className={`${styles.globalBtn}${globalUnit === 'lb' ? ' ' + styles.active : ''}`}
+              className={`${styles.globalBtn}${chosenUnit === 'lb' ? ' ' + styles.active : ''}`}
               onClick={() => setGlobalUnit('lb')}
             >
               lb
             </button>
             <button
-              className={`${styles.globalBtn}${globalUnit === 'kg' ? ' ' + styles.active : ''}`}
+              className={`${styles.globalBtn}${chosenUnit === 'kg' ? ' ' + styles.active : ''}`}
               onClick={() => setGlobalUnit('kg')}
             >
               kg
@@ -95,7 +106,7 @@ export default function Movements() {
 
         <div className={styles.list}>
           {visible.map(m => {
-            const unit = unitPrefs[m.name] ?? globalUnit;
+            const unit = resolveUnit(m.name, unitPrefs);
             return (
               <div key={m.name} className={styles.card}>
                 <div className={styles.info}>
@@ -110,8 +121,17 @@ export default function Movements() {
                   {m.custom && (
                     <button
                       className={styles.deleteBtn}
-                      onClick={() => deleteCustomMovement(m.name)}
-                      aria-label="Delete movement"
+                      onClick={() => setEditing({ ...m, unit })}
+                      aria-label={`Edit ${m.name}`}
+                    >
+                      ✎
+                    </button>
+                  )}
+                  {m.custom && (
+                    <button
+                      className={styles.deleteBtn}
+                      onClick={() => { if (window.confirm(`Delete ${m.name}? Workouts you've logged with it are kept.`)) deleteCustomMovement(m.name); }}
+                      aria-label={`Delete ${m.name}`}
                     >
                       ×
                     </button>
@@ -123,17 +143,18 @@ export default function Movements() {
         </div>
       </div>
 
-      {adding && (
+      {(adding || editing) && (
         <>
-          <div className={styles.modalBackdrop} onClick={() => setAdding(false)} />
+          <div className={styles.modalBackdrop} onClick={closeForm} />
           <div className={styles.modalSheet}>
             <div className={styles.modalHeader}>
-              <span className={styles.modalTitle}>Add movement</span>
-              <button className={styles.modalClose} onClick={() => setAdding(false)}>✕</button>
+              <span className={styles.modalTitle}>{editing ? 'Edit movement' : 'Add movement'}</span>
+              <button className={styles.modalClose} onClick={closeForm}>✕</button>
             </div>
 
             <MovementForm
               existing={allMovements}
+              editing={editing}
               submitLabel="Save movement"
               onSave={handleSave}
             />

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { formatTimer } from '../../utils';
 import styles from './RestTimer.module.css';
 
 function playBeep(audioCtx) {
@@ -23,6 +24,9 @@ function playBeep(audioCtx) {
 
 export default function RestTimer({ duration = 90, onDone, audioCtx }) {
   const [remaining, setRemaining] = useState(duration);
+  // Length of this rest, which "+15s" extends without touching the saved setting.
+  const [total, setTotal] = useState(duration);
+  const [startedAt] = useState(() => Date.now());
   const onDoneRef = useRef(onDone);
   useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
 
@@ -65,7 +69,7 @@ export default function RestTimer({ duration = 90, onDone, audioCtx }) {
   // second: browsers throttle timers in backgrounded tabs, and a rest timer
   // that pauses while the phone is locked is worse than no timer at all.
   useEffect(() => {
-    const deadline = Date.now() + duration * 1000;
+    const deadline = startedAt + total * 1000;
     let fired = false;
 
     const tick = () => {
@@ -81,9 +85,9 @@ export default function RestTimer({ duration = 90, onDone, audioCtx }) {
     tick();
     const id = setInterval(tick, 250);
     return () => clearInterval(id);
-  }, [duration, audioCtx]);
+  }, [startedAt, total, audioCtx]);
 
-  const pct = (remaining / duration) * 100;
+  const pct = (remaining / total) * 100;
 
   return (
     <div className={styles.bar}>
@@ -91,7 +95,8 @@ export default function RestTimer({ duration = 90, onDone, audioCtx }) {
       <div className={styles.track}>
         <div className={styles.fill} style={{ width: `${pct}%` }} />
       </div>
-      <span className={styles.countdown}>{remaining}s</span>
+      <span className={styles.countdown}>{formatTimer(remaining)}</span>
+      <button className={styles.skip} aria-label="Rest 15 seconds longer" onClick={() => setTotal(t => t + 15)}>+15s</button>
       <button className={styles.skip} onClick={onDone}>Skip</button>
     </div>
   );

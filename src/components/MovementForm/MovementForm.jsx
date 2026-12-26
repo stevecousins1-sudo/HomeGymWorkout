@@ -8,6 +8,9 @@ import styles from './MovementForm.module.css';
  * created from the Movements screen — equipment in particular, which the plate
  * calculator and the no-machines substitution both read.
  *
+ * Pass `editing` ({ name, category, equipment, unit }) to change an existing
+ * movement. Its name is fixed: training history is filed under it.
+ *
  * `existing` is the full movement list (built-in + custom) and is used to
  * reject duplicate names: two movements sharing a name shadow each other in
  * every name-keyed lookup in the app.
@@ -15,14 +18,15 @@ import styles from './MovementForm.module.css';
 export default function MovementForm({
   initialCategory = 'Chest',
   existing = [],
+  editing = null,
   submitLabel = 'Create & add',
   onSave,
   onCancel,
 }) {
-  const [name, setName]           = useState('');
-  const [category, setCategory]   = useState(initialCategory);
-  const [equipment, setEquipment] = useState('Barbell');
-  const [unit, setUnit]           = useState('lb');
+  const [name, setName]           = useState(editing?.name ?? '');
+  const [category, setCategory]   = useState(editing?.category ?? initialCategory);
+  const [equipment, setEquipment] = useState(editing?.equipment ?? 'Barbell');
+  const [unit, setUnit]           = useState(editing?.unit ?? 'lb');
   const [error, setError]         = useState('');
 
   const trimmed = name.trim();
@@ -32,7 +36,7 @@ export default function MovementForm({
       setError('Name is required');
       return;
     }
-    if (existing.some(m => m.name.toLowerCase() === trimmed.toLowerCase())) {
+    if (!editing && existing.some(m => m.name.toLowerCase() === trimmed.toLowerCase())) {
       setError('A movement with this name already exists');
       return;
     }
@@ -51,8 +55,10 @@ export default function MovementForm({
           placeholder="e.g. Landmine squat"
           value={name}
           onChange={e => { setName(e.target.value); setError(''); }}
-          autoFocus
+          autoFocus={!editing}
+          disabled={!!editing}
         />
+        {editing && <span className={styles.fieldNote}>The name can't change — your history is saved under it.</span>}
         {error && <span className={styles.fieldError}>{error}</span>}
       </div>
 

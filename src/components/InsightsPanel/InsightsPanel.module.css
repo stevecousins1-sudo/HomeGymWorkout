@@ -1,0 +1,92 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.card {
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+}
+
+.title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.sub {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.bars {
+  display: flex;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.barCol {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+
+.barTrack {
+  height: 96px;
+  display: flex;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.bar {
+  width: 100%;
+  background: var(--brand);
+  opacity: 0.45;
+  border-radius: 4px 4px 0 0;
+}
+
+.barNow {
+  opacity: 1;
+}
+
+.barLabel {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.trend {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.trend:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.trendName {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.verdict {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.progressing { color: var(--green-text); }
+.plateau     { color: var(--amber); }
+.regressing  { color: var(--red); }

@@ -175,11 +175,12 @@
 
 /* ── Warmup row (amber tint) ───────────────────────────────── */
 .warmupRow {
-  background: rgba(245, 158, 11, 0.06);
+  /* Tint over a solid base: the red delete zone sits directly underneath. */
+  background: linear-gradient(rgba(245, 158, 11, 0.06), rgba(245, 158, 11, 0.06)) var(--bg-primary);
 }
 
 .warmupRow.done {
-  background: rgba(245, 158, 11, 0.15);
+  background: linear-gradient(rgba(245, 158, 11, 0.15), rgba(245, 158, 11, 0.15)) var(--bg-primary);
 }
 
 .warmupLabel {
@@ -681,7 +682,7 @@
 .swapList {
   overflow-y: auto;
   flex: 1;
-  padding: 8px 0 env(safe-area-inset-bottom, 16px);
+  padding: 8px 0 max(16px, env(safe-area-inset-bottom));
 }
 
 .swapOption {

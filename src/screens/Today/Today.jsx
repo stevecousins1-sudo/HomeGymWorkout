@@ -5,9 +5,10 @@ import WorkoutOverlay from '../../components/WorkoutOverlay/WorkoutOverlay';
 import MachinePrompt from '../../components/MachinePrompt/MachinePrompt';
 import RecoverySheet from '../../components/RecoverySheet/RecoverySheet';
 import { getExercisesForDay } from '../../data/exercises';
-import { MOVEMENTS } from '../../data/movements';
+import { buildMovementMap } from '../../lib/movementLookup';
+import { weekStreak, weeklyTotals } from '../../lib/insights';
 import { formatDate, getGreeting, todayISO, localISO } from '../../utils';
-import { loadDraft, clearDraft } from '../../lib/draft';
+import { loadDraft, clearDraft, confirmReplaceDraft } from '../../lib/draft';
 import styles from './Today.module.css';
 
 const MUSCLE_TARGETS = { Chest: 10, Back: 10, Legs: 10, Shoulders: 8, Arms: 6, Core: 6 };
@@ -66,10 +67,9 @@ export default function Today() {
 
   // Custom movements count towards the heatmap too — they're often exactly the
   // ones a user does most.
-  const movCatMap = useMemo(
-    () => new Map([...MOVEMENTS, ...customMovements].map(m => [m.name.toLowerCase(), m.category])),
-    [customMovements]
-  );
+  const movMap = useMemo(() => buildMovementMap(customMovements), [customMovements]);
+  const thisWeek = useMemo(() => weeklyTotals(history, today, 1)[0], [history, today]);
+  const streak   = useMemo(() => weekStreak(history, today), [history, today]);
 
   // Weekly volume per muscle group
   const weeklyVolume = useMemo(() => {
@@ -78,14 +78,14 @@ export default function Today() {
     for (const entry of history) {
       if (!weekDates.has(entry.date)) continue;
       for (const ex of (entry.exercises || [])) {
-        const cat = movCatMap.get(ex.name.toLowerCase());
+        const cat = movMap.get(ex.name.toLowerCase())?.category;
         if (!cat) continue;
         const done = (ex.sets || []).filter(s => s.done).length;
         counts[cat] = (counts[cat] || 0) + done;
       }
     }
     return counts;
-  }, [history, movCatMap]);
+  }, [history, movMap]);
 
   const nextSession = activePlan?.schedule.find(
     e => !e.done && !e.skipped && e.date > today
@@ -118,6 +118,7 @@ export default function Today() {
       dayName: resumable.dayName,
       exercises: resumable.exercises.map(ex => `${ex.name} — ${ex.prescription}`),
       isPlanWorkout: resumable.isPlanWorkout,
+      scheduleDate: resumable.scheduleDate,
       draft: resumable,
     });
     setResumable(null);
@@ -128,12 +129,16 @@ export default function Today() {
     setResumable(null);
   }
 
-  function startOverlay(name, dayName, exercises, isPlanWorkout = false) {
+  // `scheduleDate` is the plan session being done, which isn't always today's.
+  function startOverlay(name, dayName, exercises, scheduleDate = null) {
+    if (!confirmReplaceDraft()) return;
+    const isPlanWorkout = scheduleDate !== null;
+    setResumable(null);
     setPreviewEntry(null);
     if (hasMachines === null) {
-      setPendingWorkout({ name, dayName, exercises, isPlanWorkout });
+      setPendingWorkout({ name, dayName, exercises, isPlanWorkout, scheduleDate });
     } else {
-      setOverlay({ name, dayName, exercises, isPlanWorkout });
+      setOverlay({ name, dayName, exercises, isPlanWorkout, scheduleDate });
     }
   }
 
@@ -165,6 +170,11 @@ export default function Today() {
           <div>
             <div className={styles.greeting}>{getGreeting()}</div>
             <div className={styles.date}>{formatDate(today)}</div>
+            {(thisWeek.workouts > 0 || streak > 0) && (
+              <div className={styles.streak}>
+                {streak > 1 ? `🔥 ${streak}-week streak · ` : ''}{thisWeek.workouts} workout{thisWeek.workouts === 1 ? '' : 's'} this week
+              </div>
+            )}
           </div>
           <div className={styles.headerActions}>
             <div className={styles.iconRow}>
@@ -273,7 +283,7 @@ export default function Today() {
               <div className={styles.actions}>
                 <button
                   className={styles.btnPrimary}
-                  onClick={() => startOverlay(todayEntry.dayName, todayEntry.dayName, activePlan?.isCustom ? exercises : undefined, true)}
+                  onClick={() => startOverlay(todayEntry.dayName, todayEntry.dayName, activePlan?.isCustom ? exercises : undefined, todayEntry.date)}
                 >
                   Start workout
                 </button>
@@ -301,6 +311,12 @@ export default function Today() {
               <div className={styles.cardMeta}>Next: <strong>{nextSession.dayName}</strong> on {formatDate(nextSession.date)}</div>
             )}
           </div>
+        )}
+
+        {activePlan && todayEntry?.skipped && (
+          <button className={styles.undoSkipBtn} onClick={() => markScheduleEntry(today, 'skipped', false)}>
+            Undo skip
+          </button>
         )}
 
         {activePlan && !todayEntry && (
@@ -376,9 +392,9 @@ export default function Today() {
                   {canStart && (
                     <button
                       className={styles.previewStartBtn}
-                      onClick={() => startOverlay(previewEntry.dayName, previewEntry.dayName, activePlan?.isCustom ? exercises : undefined, true)}
+                      onClick={() => startOverlay(previewEntry.dayName, previewEntry.dayName, activePlan?.isCustom ? exercises : undefined, previewEntry.date)}
                     >
-                      {isToday ? 'Start workout' : 'Start early'}
+                      {isToday ? 'Start workout' : isPast ? 'Do it now' : 'Start early'}
                     </button>
                   )}
                   {isPast && !previewEntry.done && !previewEntry.skipped && (
@@ -441,10 +457,11 @@ export default function Today() {
           dayName={overlay.dayName}
           exercises={overlay.exercises}
           isPlanWorkout={!!overlay.isPlanWorkout}
+          scheduleDate={overlay.scheduleDate}
           hasMachines={hasMachines !== false}
           draft={overlay.draft}
           onComplete={(exerciseStrings, dayName) => {
-            if (activePlan?.isCustom && dayName) {
+            if (overlay.isPlanWorkout && activePlan?.isCustom && dayName) {
               updatePlanDayTemplate(dayName, exerciseStrings);
             }
           }}

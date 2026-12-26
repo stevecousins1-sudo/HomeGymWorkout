@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { toLb, fromLb } from '../../lib/strength';
 import styles from './BodyWeightChart.module.css';
 
 const W = 320, H = 140, PAD = { top: 10, right: 10, bottom: 28, left: 36 };
@@ -14,7 +15,10 @@ export default function BodyWeightChart({ log, unit }) {
   const [tooltip, setTooltip] = useState(null);
 
   // Use last 60 entries
-  const points = log.slice(-60);
+  // Entries keep the unit they were logged in; plot them all in one.
+  const points = log.slice(-60).map(p => ({
+    ...p, weight: Math.round(fromLb(toLb(p.weight, p.unit), unit) * 10) / 10,
+  }));
   if (points.length < 2) {
     return (
       <div className={styles.wrap}>
@@ -44,7 +48,10 @@ export default function BodyWeightChart({ log, unit }) {
   });
 
   // X-axis labels: first, middle, last
-  const xLabels = [0, Math.floor(points.length / 2), points.length - 1];
+  const xLabels = [...new Set([0, Math.floor(points.length / 2), points.length - 1])];
+
+  // Keep the label on the chart for the first and last points.
+  const tipX = tooltip && Math.min(W - 40, Math.max(40, tooltip.x));
 
   return (
     <div className={styles.wrap}>
@@ -89,9 +96,9 @@ export default function BodyWeightChart({ log, unit }) {
         {/* Tooltip */}
         {tooltip && (
           <g>
-            <rect x={tooltip.x - 36} y={tooltip.y - 30} width="72" height="22" rx="4"
+            <rect x={tipX - 36} y={tooltip.y - 30} width="72" height="22" rx="4"
               fill="var(--text-primary)" fillOpacity="0.9" />
-            <text x={tooltip.x} y={tooltip.y - 15} textAnchor="middle" fontSize="10" fill="var(--bg-primary)" fontWeight="600">
+            <text x={tipX} y={tooltip.y - 15} textAnchor="middle" fontSize="10" fill="var(--bg-primary)" fontWeight="600">
               {tooltip.p.weight} {unit} · {formatShortDate(tooltip.p.date)}
             </text>
           </g>

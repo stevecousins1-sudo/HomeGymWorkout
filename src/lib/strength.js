@@ -103,7 +103,7 @@ export function buildRecords(history) {
       const rec = recs[ex.name] ||= {
         name: ex.name,
         e1rm: 0, e1rmDate: null, e1rmReps: 0, e1rmWeight: 0,
-        weight: 0, rawWeight: 0, unit,
+        weight: 0, rawWeight: 0, rawUnit: unit, unit,
       };
       for (const set of (ex.sets || [])) {
         if (!set.done) continue;
@@ -122,12 +122,26 @@ export function buildRecords(history) {
         if (wLb > rec.weight) {
           rec.weight    = wLb;
           rec.rawWeight = parseFloat(set.weight) || 0;
-          rec.unit      = unit;
+          rec.rawUnit   = unit;
         }
       }
     }
   }
   return recs;
+}
+
+/** Skipped exercises are saved too, with nothing ticked. */
+export function hasDoneSet(ex) {
+  return !!ex?.sets?.some(s => s.done);
+}
+
+/** The most recent time an exercise was actually done: { sets, unit }, or null. */
+export function lastPerformed(exerciseName, history) {
+  for (const entry of history || []) {
+    const ex = entry.exercises?.find(e => e.name === exerciseName && hasDoneSet(e));
+    if (ex) return { sets: ex.sets, unit: ex.unit || 'lb' };
+  }
+  return null;
 }
 
 /**
@@ -136,12 +150,15 @@ export function buildRecords(history) {
  */
 export function e1rmSeries(exerciseName, history, limit = 12) {
   return (history || [])
-    .filter(h => h.exercises?.some(e => e.name === exerciseName))
+    .filter(h => h.exercises?.some(e => e.name === exerciseName && hasDoneSet(e)))
     .slice(0, limit)
     .reverse()
     .map(session => {
-      const ex = session.exercises.find(e => e.name === exerciseName);
-      const { e1rm: best, set, unit } = bestE1rmForExercise(ex);
+      // The same exercise can appear twice in a session (top sets, then volume).
+      const { e1rm: best, set, unit } = session.exercises
+        .filter(e => e.name === exerciseName)
+        .map(bestE1rmForExercise)
+        .reduce((a, b) => (b.e1rm > a.e1rm ? b : a));
       return {
         date: session.date,
         e1rm: Math.round(best * 10) / 10,

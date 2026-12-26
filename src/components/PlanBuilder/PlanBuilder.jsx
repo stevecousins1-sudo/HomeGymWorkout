@@ -261,7 +261,7 @@ export default function PlanBuilder({ onClose }) {
               Next
             </button>
           ) : (
-            <button className={styles.startBtn} onClick={handleStart}>
+            <button className={styles.startBtn} disabled={!startDate} onClick={handleStart}>
               Start plan
             </button>
           )}

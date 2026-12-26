@@ -1,15 +1,36 @@
 import { createContext, useContext, useCallback, useState, useEffect, useRef } from 'react';
 import { authStore, auth, historyApi, settingsApi } from '../lib/api';
-import { enqueue, flush, retryParked, unsyncedWorkouts, subscribe as subscribeOutbox, onOpSynced, onOpFailed } from '../lib/outbox';
+import { enqueue, flush, retryParked, unsyncedWorkouts, pendingSettings, pendingHistoryEdits,
+         discardParkedWorkout, subscribe as subscribeOutbox, onOpSynced, onOpFailed } from '../lib/outbox';
+import { readCache, writeCache, clearCache } from '../lib/cache';
 import { PLANS } from '../data/plans';
 import { repairShiftedSchedule } from '../utils';
 
 const AppContext = createContext(null);
 
+// What a new account starts with, keyed as the API stores it.
+const DEFAULT_SETTINGS = {
+  active_plan: null,
+  unit_prefs: {},
+  global_unit: 'lb',
+  rest_prefs: {},
+  custom_movements: [],
+  templates: [],
+  custom_plans: [],
+  body_weight_log: [],
+  has_machines: null,
+};
+
+function toSettings(row) {
+  return Object.fromEntries(
+    Object.entries(DEFAULT_SETTINGS).map(([key, fallback]) => [key, row?.[key] ?? fallback])
+  );
+}
 
 function recordToEntry(r) {
   return {
     id: r.id,
+    clientId: r.client_id ?? undefined,
     date: r.entry_date,
     name: r.name,
     dayName: r.day_name,
@@ -21,54 +42,84 @@ function recordToEntry(r) {
   };
 }
 
+function entryToRecord(entry) {
+  return {
+    entry_date: entry.date,
+    name: entry.name,
+    day_name: entry.dayName || entry.name,
+    duration: entry.duration || 0,
+    volume: entry.volume || 0,
+    sets: entry.sets || 0,
+    exercises: entry.exercises || [],
+    notes: entry.notes || null,
+  };
+}
+
+const newestFirst = (a, b) => b.date.localeCompare(a.date);
+
 let clientSeq = 0;
 function nextClientId() {
   clientSeq += 1;
-  return `local_${Date.now()}_${clientSeq}`;
+  return `local_${Date.now()}_${clientSeq}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function queueWorkout(entry, clientId) {
+  enqueue('history.create', { ...entryToRecord(entry), client_id: clientId }, { clientId });
 }
 
 export function AppProvider({ children }) {
   const [user, setUser] = useState(() => authStore.model);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [activePlan, setActivePlanState] = useState(null);
+  // False until the settings are known, from the server or the local cache.
+  // Settings are saved as whole lists, so letting anyone edit the empty
+  // defaults would overwrite everything they have.
+  const [ready, setReady] = useState(false);
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [history, setHistory] = useState([]);
-  const [unitPrefs, setUnitPrefsState] = useState({});
-  const [globalUnit, setGlobalUnitState] = useState('lb');
-  const [restPrefs, setRestPrefsState] = useState({});
-  const [customMovements, setCustomMovementsState] = useState([]);
-  const [templates, setTemplatesState] = useState([]);
-  const [customPlans, setCustomPlansState] = useState([]);
   const [theme, setThemeState] = useState(() => localStorage.getItem('gymTheme') || 'auto');
-  const [bodyWeightLog, setBodyWeightLogState] = useState([]);
-  const [hasMachines, setHasMachinesState] = useState(null);
-  const [syncState, setSyncState] = useState({ pending: 0, pendingWorkouts: 0, failedWorkouts: 0, syncing: false, lastError: null });
+  const [syncState, setSyncState] = useState({ pending: 0, pendingWorkouts: 0, failedWorkouts: 0, failedChanges: 0, syncing: false, lastError: null });
 
-  const unitPrefsRef = useRef({});
-  const restPrefsRef = useRef({});
-  useEffect(() => { unitPrefsRef.current = unitPrefs; }, [unitPrefs]);
-  useEffect(() => { restPrefsRef.current = restPrefs; }, [restPrefs]);
+  // The current settings, readable synchronously: two changes in the same tick
+  // must build on each other rather than both on the last render.
+  const settingsRef = useRef(DEFAULT_SETTINGS);
+  // Whose data is in state, so a late write or response can't cross accounts.
+  const ownerRef = useRef(null);
+  const loadSeq  = useRef(0);
+  // Everything changed locally that a response already on its way may not
+  // reflect: queued when the load began, or made since.
+  const local = useRef({ settings: {}, updates: new Map(), removes: new Set(), created: [] });
+
+  const showSettings = useCallback((next) => {
+    settingsRef.current = next;
+    setSettings(next);
+  }, []);
+
+  /** Apply a change to the settings, and queue exactly that change. */
+  const change = useCallback((make) => {
+    const patch = make(settingsRef.current);
+    if (!patch) return;
+    showSettings({ ...settingsRef.current, ...patch });
+    local.current.settings = { ...local.current.settings, ...patch };
+    enqueue('settings.patch', patch);
+  }, [showSettings]);
 
   useEffect(() => {
     const unsub = authStore.onChange((_, model) => {
       setUser(model);
       if (!model) {
+        loadSeq.current += 1;
+        ownerRef.current = null;
+        clearCache();
         setLoading(false);
         setLoadError(false);
+        setReady(false);
         setHistory([]);
-        setActivePlanState(null);
-        setUnitPrefsState({});
-        setGlobalUnitState('lb');
-        setRestPrefsState({});
-        setCustomMovementsState([]);
-        setTemplatesState([]);
-        setCustomPlansState([]);
-        setBodyWeightLogState([]);
-        setHasMachinesState(null);
+        showSettings(DEFAULT_SETTINGS);
       }
     });
     return unsub;
-  }, []);
+  }, [showSettings]);
 
   // Mirror the outbox into React state, and reconcile optimistic rows once
   // their queued write actually lands on the server.
@@ -76,9 +127,12 @@ export function AppProvider({ children }) {
     const unsubState = subscribeOutbox(setSyncState);
     const unsubSynced = onOpSynced((op, result) => {
       if (op.kind !== 'history.create' || !result) return;
-      setHistory(prev => prev.map(h =>
-        h.clientId === op.meta?.clientId ? { ...recordToEntry(result), clientId: op.meta.clientId } : h
-      ));
+      const clientId = op.meta?.clientId ?? op.id;
+      const row = { ...recordToEntry(result), clientId };
+      local.current.created.push(row);
+      setHistory(prev => prev
+        .filter(h => h.id !== row.id || h.clientId === clientId)
+        .map(h => (h.clientId === clientId ? row : h)));
     });
     const unsubFailed = onOpFailed((op) => {
       if (op.kind !== 'history.create') return;
@@ -89,6 +143,90 @@ export function AppProvider({ children }) {
     return () => { unsubState(); unsubSynced(); unsubFailed(); };
   }, []);
 
+  /** Rows from the server or the cache, with everything local laid over them. */
+  function showHistory(rows) {
+    const { updates, removes, created } = local.current;
+    const merged = rows
+      .filter(r => !removes.has(r.id))
+      .map(r => (updates.has(r.id) ? { ...recordToEntry(updates.get(r.id)), id: r.id, clientId: r.clientId } : r));
+    const ids = new Set(merged.map(r => r.id));
+    const clientIds = new Set(merged.map(r => r.clientId).filter(Boolean));
+    const justSynced = created.filter(r => !ids.has(r.id) && !removes.has(r.id));
+    justSynced.forEach(r => clientIds.add(r.clientId));
+    // Workouts still in the outbox aren't on the server yet. Rebuild their rows
+    // from the outbox itself, so they survive a reload rather than vanishing
+    // from History until they sync.
+    const unsynced = unsyncedWorkouts()
+      .map(({ op, parked }) => {
+        const clientId = op.meta?.clientId ?? op.id;
+        return { ...recordToEntry({ ...op.body, id: clientId }), clientId, pending: !parked, syncFailed: parked };
+      })
+      .filter(r => !clientIds.has(r.clientId));
+    setHistory([...unsynced.reverse(), ...justSynced.reverse(), ...merged].sort(newestFirst));
+  }
+
+  function applySettings(row) {
+    const next = { ...toSettings(row), ...local.current.settings };
+    showSettings(next);
+    setReady(true);
+    // Plans generated before local-date handling can have every session stored
+    // a day early. Fix them once, on the way in, and save the fix.
+    const def = next.active_plan && [...PLANS, ...next.custom_plans].find(p => p.id === next.active_plan.planId);
+    const repaired = repairShiftedSchedule(next.active_plan, def);
+    if (repaired !== next.active_plan) change(() => ({ active_plan: repaired }));
+  }
+
+  async function loadUserData() {
+    const uid = authStore.model?.id;
+    if (!uid) return;
+    const seq = ++loadSeq.current;
+    const current = () => seq === loadSeq.current && authStore.model?.id === uid;
+    const firstLoad = ownerRef.current !== uid;
+
+    local.current = { settings: pendingSettings(), ...pendingHistoryEdits(), created: [] };
+    setLoadError(false);
+
+    // Show what we had last time straight away, then bring it up to date.
+    if (firstLoad) {
+      setLoading(true);
+      const cached = await readCache(uid);
+      if (!current()) return;
+      if (cached?.settings) {
+        ownerRef.current = uid;
+        showHistory(cached.history || []);
+        applySettings(cached.settings);
+        setLoading(false);
+      }
+    }
+
+    const [histRes, settingsRes] = await Promise.allSettled([
+      historyApi.list(),
+      settingsApi.get().catch(err => {
+        if (err?.status === 404) return settingsApi.create({});   // first sign-in
+        throw err;
+      }),
+    ]);
+    if (!current()) return;
+
+    const failed = [histRes, settingsRes].filter(r => r.status === 'rejected').map(r => r.reason);
+    if (failed.some(err => err?.status === 401)) {
+      authStore.clear();
+      return;
+    }
+    if (settingsRes.status === 'fulfilled') {
+      applySettings(settingsRes.value);
+      ownerRef.current = uid;
+    }
+    if (histRes.status === 'fulfilled') showHistory(histRes.value.map(recordToEntry));
+    else if (ownerRef.current !== uid) showHistory([]);
+    if (failed.length) {
+      console.error('Failed to load user data:', failed[0]);
+      setLoadError(true);
+    }
+    setLoading(false);
+    flush(); // push anything queued from a previous offline session
+  }
+
   useEffect(() => {
     if (!authStore.isValid) {
       authStore.clear();
@@ -96,288 +234,158 @@ export function AppProvider({ children }) {
       return;
     }
     auth.refresh().catch(err => {
-      if (err?.status === 401 || err?.status === 403) {
-        authStore.clear();
-        setLoading(false);
-      }
+      if (err?.status === 401 || err?.status === 403) authStore.clear();
     });
     loadUserData();
   }, [user?.id]);
 
-  async function loadUserData() {
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const [histRes, settingsRes] = await Promise.allSettled([
-        historyApi.list(),
-        settingsApi.get(),
-      ]);
+  // Catch up by itself once the connection is back.
+  useEffect(() => {
+    if (!loadError) return;
+    const retry = () => { if (document.visibilityState === 'visible') loadUserData(); };
+    window.addEventListener('online', retry);
+    document.addEventListener('visibilitychange', retry);
+    return () => {
+      window.removeEventListener('online', retry);
+      document.removeEventListener('visibilitychange', retry);
+    };
+  }, [loadError]);
 
-      if (histRes.status === 'rejected' && settingsRes.status === 'rejected') {
-        const err = histRes.reason;
-        if (!err?.status || err.status === 0 || err.status >= 500) {
-          setLoadError(true);
-          return;
-        }
-      }
+  // Keep the local copy current. Unsynced rows are left out: they're rebuilt
+  // from the outbox, which knows whether they have been sent since.
+  useEffect(() => {
+    const uid = ownerRef.current;
+    if (!ready || !uid) return;
+    const id = setTimeout(() => {
+      if (ownerRef.current !== uid) return;
+      writeCache(uid, { settings, history: history.filter(h => !h.pending && !h.syncFailed) });
+    }, 250);
+    return () => clearTimeout(id);
+  }, [ready, settings, history]);
 
-      if (histRes.status === 'fulfilled') {
-        const serverEntries = histRes.value.map(recordToEntry);
-        // Workouts still in the outbox aren't on the server yet, so the fetch
-        // doesn't return them. Rebuild their rows from the outbox itself —
-        // it's persisted, so they survive a reload rather than vanishing from
-        // History until they sync.
-        const unsynced = unsyncedWorkouts().map(({ op, parked }) => {
-          const clientId = op.meta?.clientId ?? op.id;
-          return { ...recordToEntry({ ...op.body, id: clientId }), clientId, pending: !parked, syncFailed: parked };
-        });
-        setHistory(unsynced.length
-          ? [...unsynced, ...serverEntries].sort((a, b) => b.date.localeCompare(a.date))
-          : serverEntries);
-      }
-
-      if (settingsRes.status === 'fulfilled') {
-        const s = settingsRes.value;
-        // Plans generated before local-date handling can have every session
-        // stored a day early. Fix them once, on the way in, and save the fix.
-        const planDefs = [...PLANS, ...(s.custom_plans || [])];
-        const loadedPlan = s.active_plan || null;
-        const activeDef = loadedPlan && planDefs.find(p => p.id === loadedPlan.planId);
-        const repaired = repairShiftedSchedule(loadedPlan, activeDef);
-        if (repaired !== loadedPlan) enqueue('settings.patch', { active_plan: repaired });
-        setActivePlanState(repaired);
-        setUnitPrefsState(s.unit_prefs || {});
-        setGlobalUnitState(s.global_unit || 'lb');
-        setRestPrefsState(s.rest_prefs || {});
-        setCustomMovementsState(s.custom_movements || []);
-        setTemplatesState(s.templates || []);
-        setCustomPlansState(s.custom_plans || []);
-        setBodyWeightLogState(s.body_weight_log || []);
-        setHasMachinesState(s.has_machines ?? null);
-      } else if (settingsRes.reason?.status === 404) {
-        // First login — create default settings with empty history
-        await settingsApi.create({ active_plan: null, unit_prefs: {}, global_unit: 'lb', rest_prefs: {}, custom_movements: [], templates: [], custom_plans: [] });
-        setHistory([]);
-      }
-    } catch (e) {
-      console.error('Failed to load user data:', e);
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-      flush(); // push anything queued from a previous offline session
-    }
-  }
-
-  // Settings go through the outbox so a patch made offline still lands later.
-  function patchSettings(patch) {
-    enqueue('settings.patch', patch);
-  }
-
+  // ── Plans ──────────────────────────────────────────────────────────────────
   const setActivePlan = useCallback((plan) => {
-    setActivePlanState(plan);
-    setHasMachinesState(null); // re-ask machine question for each new plan
-    patchSettings({ active_plan: plan, has_machines: null });
-  }, []);
+    change(() => ({ active_plan: plan, has_machines: null })); // re-ask the machine question for each new plan
+  }, [change]);
 
   // Persisted, so a reload doesn't re-ask a question the user already answered.
-  const setHasMachines = useCallback((val) => {
-    setHasMachinesState(val);
-    patchSettings({ has_machines: val });
-  }, []);
+  const setHasMachines = useCallback((val) => change(() => ({ has_machines: val })), [change]);
 
-  const cancelPlan = useCallback(() => {
-    setActivePlanState(null);
-    patchSettings({ active_plan: null });
-  }, []);
+  const cancelPlan = useCallback(() => change(() => ({ active_plan: null })), [change]);
 
+  const saveCustomPlan = useCallback((plan) => change(s => ({
+    custom_plans: [...s.custom_plans.filter(p => p.id !== plan.id), plan],
+  })), [change]);
+
+  const deleteCustomPlan = useCallback((id) => change(s => ({
+    custom_plans: s.custom_plans.filter(p => p.id !== id),
+  })), [change]);
+
+  const updatePlanDayTemplate = useCallback((dayName, exerciseStrings) => change(s => s.active_plan?.isCustom && {
+    active_plan: {
+      ...s.active_plan,
+      exerciseTemplates: { ...s.active_plan.exerciseTemplates, [dayName]: exerciseStrings },
+    },
+  }), [change]);
+
+  const markScheduleEntry = useCallback((date, field, value) => change(s => s.active_plan && {
+    active_plan: {
+      ...s.active_plan,
+      schedule: s.active_plan.schedule.map(e => (e.date === date ? { ...e, [field]: value } : e)),
+    },
+  }), [change]);
+
+  // ── History ────────────────────────────────────────────────────────────────
   // The workout is committed to the outbox synchronously, so finishing a
   // session can never fail — the set data is durable before the network is
   // ever involved.
   const addHistory = useCallback((entry) => {
     const clientId = nextClientId();
-    setHistory(prev => [{ ...entry, id: clientId, clientId, pending: true }, ...prev]);
-    enqueue('history.create', {
-      entry_date: entry.date,
-      name: entry.name,
-      day_name: entry.dayName,
-      duration: entry.duration,
-      volume: entry.volume,
-      sets: entry.sets,
-      exercises: entry.exercises || [],
-      notes: entry.notes || null,
-    }, { clientId });
+    setHistory(prev => [{ ...entry, id: clientId, clientId, pending: true }, ...prev].sort(newestFirst));
+    queueWorkout(entry, clientId);
   }, []);
 
   // A mistyped set poisons every derived number — records, PR toasts, the
   // progress chart and the next session's suggestion all key off best e1RM —
   // so a logged session has to be correctable after the fact.
   const updateHistoryEntry = useCallback((id, entry) => {
+    const record = entryToRecord(entry);
     setHistory(prev => prev.map(h => (h.id === id ? { ...h, ...entry } : h)));
-    enqueue('history.update', {
-      id,
-      entry: {
-        entry_date: entry.date,
-        name: entry.name,
-        day_name: entry.dayName || entry.name,
-        duration: entry.duration || 0,
-        volume: entry.volume || 0,
-        sets: entry.sets || 0,
-        exercises: entry.exercises || [],
-        notes: entry.notes || null,
-      },
-    });
+    local.current.updates.set(id, record);
+    enqueue('history.update', { id, entry: record });
   }, []);
 
-  const deleteHistoryEntry = useCallback((id) => {
-    setHistory(prev => prev.filter(h => h.id !== id));
-    enqueue('history.remove', { id });
+  const deleteHistoryEntry = useCallback((entry) => {
+    setHistory(prev => prev.filter(h => h.id !== entry.id));
+    // Never reached the server, so there is nothing there to delete.
+    if (entry.syncFailed) { discardParkedWorkout(entry.clientId); return; }
+    local.current.removes.add(entry.id);
+    enqueue('history.remove', { id: entry.id });
   }, []);
 
   // Imports go through the outbox too, so a restore performed on a flaky
   // connection can't silently drop half the file.
   const importHistory = useCallback((entries) => {
-    const rows = entries.map(entry => ({
-      clientId: nextClientId(),
-      entry: {
-        date: entry.date,
-        name: entry.name,
-        dayName: entry.dayName || entry.name,
-        duration: entry.duration || 0,
-        volume: entry.volume || 0,
-        sets: entry.sets || 0,
-        exercises: entry.exercises || [],
-        notes: entry.notes || '',
-      },
-    }));
-
-    setHistory(prev => {
-      const merged = [
-        ...rows.map(({ entry, clientId }) => ({ ...entry, id: clientId, clientId, pending: true })),
-        ...prev,
-      ];
-      merged.sort((a, b) => b.date.localeCompare(a.date));
-      return merged;
-    });
-
-    for (const { entry, clientId } of rows) {
-      enqueue('history.create', {
-        entry_date: entry.date,
-        name: entry.name,
-        day_name: entry.dayName,
-        duration: entry.duration,
-        volume: entry.volume,
-        sets: entry.sets,
-        exercises: entry.exercises,
-        notes: entry.notes || null,
-      }, { clientId });
-    }
-
+    const rows = entries.map(entry => ({ entry, clientId: nextClientId() }));
+    setHistory(prev => [
+      ...rows.map(({ entry, clientId }) => ({ ...entry, id: clientId, clientId, pending: true })),
+      ...prev,
+    ].sort(newestFirst));
+    rows.forEach(({ entry, clientId }) => queueWorkout(entry, clientId));
     return rows.length;
   }, []);
 
-  const setUnitPref = useCallback((movementName, unit) => {
-    const newPrefs = { ...unitPrefsRef.current, [movementName]: unit };
-    setUnitPrefsState(newPrefs);
-    patchSettings({ unit_prefs: newPrefs });
-  }, []);
+  // ── Preferences ────────────────────────────────────────────────────────────
+  const setUnitPref = useCallback((name, unit) => change(s => ({
+    unit_prefs: { ...s.unit_prefs, [name]: unit },
+  })), [change]);
 
-  const setRestPref = useCallback((movementName, duration) => {
-    const newPrefs = { ...restPrefsRef.current, [movementName]: duration };
-    setRestPrefsState(newPrefs);
-    patchSettings({ rest_prefs: newPrefs });
-  }, []);
+  // '*' is what the user picked for every movement they haven't set one by one.
+  // The global unit alone can't say that: it defaults to lb, so it doesn't show
+  // whether anyone chose it.
+  const setGlobalUnit = useCallback((unit) => change(s => ({
+    global_unit: unit, unit_prefs: { ...s.unit_prefs, '*': unit },
+  })), [change]);
 
-  const addCustomMovement = useCallback((movement) => {
-    setCustomMovementsState(prev => {
-      const updated = [...prev, { ...movement, custom: true }];
-      patchSettings({ custom_movements: updated });
-      return updated;
-    });
-  }, []);
-
-  const deleteCustomMovement = useCallback((name) => {
-    setCustomMovementsState(prev => {
-      const updated = prev.filter(m => m.name !== name);
-      patchSettings({ custom_movements: updated });
-      return updated;
-    });
-  }, []);
-
-  const saveTemplate = useCallback((template) => {
-    setTemplatesState(prev => {
-      const updated = [...prev, { ...template, id: Date.now() }];
-      patchSettings({ templates: updated });
-      return updated;
-    });
-  }, []);
-
-  const deleteTemplate = useCallback((id) => {
-    setTemplatesState(prev => {
-      const updated = prev.filter(t => t.id !== id);
-      patchSettings({ templates: updated });
-      return updated;
-    });
-  }, []);
+  const setRestPref = useCallback((name, duration) => change(s => ({
+    rest_prefs: { ...s.rest_prefs, [name]: duration },
+  })), [change]);
 
   const setTheme = useCallback((t) => {
     setThemeState(t);
     localStorage.setItem('gymTheme', t);
-    patchSettings({ theme: t });
+    enqueue('settings.patch', { theme: t });
   }, []);
 
-  const addBodyWeightEntry = useCallback(({ date, weight, unit }) => {
-    setBodyWeightLogState(prev => {
-      const filtered = prev.filter(e => e.date !== date);
-      const updated = [...filtered, { date, weight, unit }].sort((a, b) => a.date.localeCompare(b.date));
-      patchSettings({ body_weight_log: updated });
-      return updated;
-    });
-  }, []);
+  // ── Movements, templates, body weight ──────────────────────────────────────
+  const addCustomMovement = useCallback((movement) => change(s => ({
+    custom_movements: [...s.custom_movements, { ...movement, custom: true }],
+  })), [change]);
 
-  const saveCustomPlan = useCallback((plan) => {
-    setCustomPlansState(prev => {
-      const updated = [...prev.filter(p => p.id !== plan.id), plan];
-      patchSettings({ custom_plans: updated });
-      return updated;
-    });
-  }, []);
+  const updateCustomMovement = useCallback((name, fields) => change(s => ({
+    custom_movements: s.custom_movements.map(m => (m.name === name ? { ...m, ...fields, name } : m)),
+  })), [change]);
 
-  const deleteCustomPlan = useCallback((id) => {
-    setCustomPlansState(prev => {
-      const updated = prev.filter(p => p.id !== id);
-      patchSettings({ custom_plans: updated });
-      return updated;
-    });
-  }, []);
+  const deleteCustomMovement = useCallback((name) => change(s => ({
+    custom_movements: s.custom_movements.filter(m => m.name !== name),
+  })), [change]);
 
-  const updatePlanDayTemplate = useCallback((dayName, exerciseStrings) => {
-    setActivePlanState(prev => {
-      if (!prev || !prev.isCustom) return prev;
-      const updated = {
-        ...prev,
-        exerciseTemplates: { ...prev.exerciseTemplates, [dayName]: exerciseStrings },
-      };
-      patchSettings({ active_plan: updated });
-      return updated;
-    });
-  }, []);
+  const saveTemplate = useCallback((template) => change(s => ({
+    templates: [...s.templates, { ...template, id: Date.now() }],
+  })), [change]);
 
-  const setGlobalUnit = useCallback((unit) => {
-    setGlobalUnitState(unit);
-    patchSettings({ global_unit: unit });
-  }, []);
+  const deleteTemplate = useCallback((id) => change(s => ({
+    templates: s.templates.filter(t => t.id !== id),
+  })), [change]);
 
-  const markScheduleEntry = useCallback((date, field, value) => {
-    setActivePlanState(prev => {
-      if (!prev) return prev;
-      const updated = {
-        ...prev,
-        schedule: prev.schedule.map(e => e.date === date ? { ...e, [field]: value } : e),
-      };
-      patchSettings({ active_plan: updated });
-      return updated;
-    });
-  }, []);
+  const addBodyWeightEntry = useCallback(({ date, weight, unit }) => change(s => ({
+    body_weight_log: [...s.body_weight_log.filter(e => e.date !== date), { date, weight, unit }]
+      .sort((a, b) => a.date.localeCompare(b.date)),
+  })), [change]);
+
+  const deleteBodyWeightEntry = useCallback((date) => change(s => ({
+    body_weight_log: s.body_weight_log.filter(e => e.date !== date),
+  })), [change]);
 
   // "Sync now" / "Retry": re-queue anything the server previously rejected as
   // well as nudging the queue, and show those workouts as pending again.
@@ -399,36 +407,39 @@ export function AppProvider({ children }) {
       user,
       loading,
       loadError,
-      activePlan,
+      ready,
+      activePlan: settings.active_plan,
       history,
-      unitPrefs,
-      globalUnit,
-      restPrefs,
+      unitPrefs: settings.unit_prefs,
+      globalUnit: settings.global_unit,
+      restPrefs: settings.rest_prefs,
       setActivePlan,
       cancelPlan,
       addHistory,
       updateHistoryEntry,
       deleteHistoryEntry,
       importHistory,
-      customMovements,
+      customMovements: settings.custom_movements,
       addCustomMovement,
+      updateCustomMovement,
       deleteCustomMovement,
-      templates,
+      templates: settings.templates,
       saveTemplate,
       deleteTemplate,
-      customPlans,
+      customPlans: settings.custom_plans,
       saveCustomPlan,
       deleteCustomPlan,
       updatePlanDayTemplate,
       theme,
       setTheme,
-      bodyWeightLog,
+      bodyWeightLog: settings.body_weight_log,
       addBodyWeightEntry,
+      deleteBodyWeightEntry,
       setUnitPref,
       setGlobalUnit,
       setRestPref,
       markScheduleEntry,
-      hasMachines,
+      hasMachines: settings.has_machines,
       setHasMachines,
       retryLoad: loadUserData,
       syncState,

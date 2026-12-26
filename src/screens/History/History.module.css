@@ -673,3 +673,14 @@
   font-weight: 600;
   color: var(--text-primary);
 }
+
+.bwEntryDelete {
+  margin-left: 12px;
+  padding: 4px 6px;
+  font-size: 13px;
+  color: var(--text-hint);
+}
+
+.bwEntryWeight {
+  margin-left: auto;
+}

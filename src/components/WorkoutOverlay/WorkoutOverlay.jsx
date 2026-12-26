@@ -11,9 +11,12 @@ import { calcPlates } from '../../lib/plates';
 import { padToMinDuration } from '../../lib/workoutPadder';
 import { saveDraft, clearDraft } from '../../lib/draft';
 import { getProgression, ACTION_ICON } from '../../lib/progression';
-import { buildRecords, e1rm, toLb, setVolumeLb, cleanDrops } from '../../lib/strength';
+import { parseExercise, formatExercise, setCount, splitPrescription } from '../../lib/prescription';
+import { buildMovementMap, needsWeight } from '../../lib/movementLookup';
+import { warmupSets as rampSets, topWeight } from '../../lib/warmup';
+import { buildRecords, e1rm, toLb, setVolumeLb, cleanDrops, lastPerformed, hasDoneSet } from '../../lib/strength';
 import { applyMachineSubs } from '../../data/machineSubs';
-import { formatTimer, formatDate, formatDrops, todayISO, convertWeight, getDefaultUnit } from '../../utils';
+import { formatTimer, formatDate, formatDrops, localISO, convertWeight, resolveUnit } from '../../utils';
 import { getBuildLabel } from '../../lib/version';
 import styles from './WorkoutOverlay.module.css';
 
@@ -28,13 +31,8 @@ const MAX_DROPS      = 5;
 const BUILD_LABEL    = getBuildLabel();
 const MOV_CATEGORIES = ['All', 'Chest', 'Back', 'Legs', 'Shoulders', 'Arms', 'Core'];
 
-function parseExercise(str) {
-  const parts = str.split(' — ');
-  return { name: parts[0], prescription: parts[1] || '' };
-}
 function buildSets(prescription) {
-  const n = parseInt(prescription.match(/^(\d+)/)?.[1] ?? '3', 10);
-  return Array.from({ length: n }, () => ({ weight: '', reps: '', done: false }));
+  return Array.from({ length: setCount(prescription) }, makeSet);
 }
 function makeSet() { return { weight: '', reps: '', done: false }; }
 
@@ -46,20 +44,12 @@ function buildExercises(dayNameOrList) {
   });
 }
 
-function getLastSets(exName, history) {
-  for (const entry of history) {
-    if (!entry.exercises) continue;
-    const ex = entry.exercises.find(e => e.name === exName);
-    if (ex) return { sets: ex.sets, unit: ex.unit };
-  }
-  return null;
-}
 function getExerciseHistory(exName, history, limit = 4) {
-  return history.filter(h => h.exercises?.some(e => e.name === exName)).slice(0, limit);
+  return history.filter(h => h.exercises?.some(e => e.name === exName && hasDoneSet(e))).slice(0, limit);
 }
 
-export default function WorkoutOverlay({ workoutName, dayName, exercises: exercisesProp, isPlanWorkout, hasMachines = true, draft = null, onComplete, onClose }) {
-  const { addHistory, markScheduleEntry, activePlan, unitPrefs, setUnitPref,
+export default function WorkoutOverlay({ workoutName, dayName, exercises: exercisesProp, isPlanWorkout, scheduleDate = null, hasMachines = true, draft = null, onComplete, onClose }) {
+  const { addHistory, markScheduleEntry, unitPrefs, setUnitPref,
           restPrefs, setRestPref, history, customMovements, addCustomMovement } = useApp();
   const navigate = useNavigate();
   // Owned here (not by the hook) so a resumed session keeps its original
@@ -67,14 +57,11 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   const [startedAt] = useState(() => draft?.startedAt ?? Date.now());
   const elapsed  = useWorkoutTimer(true, startedAt);
 
-  // Merged movement list (built-in + custom). Custom last here so that on a
-  // name clash the user's own definition wins when building the lookup map.
   const allMovements = useMemo(() => [...MOVEMENTS, ...customMovements], [customMovements]);
-  const movMap = useMemo(() => new Map(allMovements.map(m => [m.name.toLowerCase(), m])), [allMovements]);
+  const movMap = useMemo(() => buildMovementMap(customMovements), [customMovements]);
   // For pickers, show the user's own movements first — same as the builder.
   const pickerMovements = useMemo(() => [...customMovements, ...MOVEMENTS], [customMovements]);
   const getMovement   = name => movMap.get(name.toLowerCase()) ?? null;
-  const isBodyweight  = name => getMovement(name)?.equipment?.includes('Bodyweight') ?? false;
   const isBarbell     = name => getMovement(name)?.equipment?.toLowerCase().includes('barbell') ?? false;
 
   // Compute (and pad) the initial exercise string list once, reused by all state initialisers.
@@ -92,7 +79,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
 
   const [exercises, setExercises]         = useState(() => draft?.exercises ?? initList());
   const [units, setUnits]                 = useState(() => draft?.units ??
-    initList().reduce((acc, ex) => ({ ...acc, [ex.name]: unitPrefs[ex.name] ?? getDefaultUnit(ex.name) }), {})
+    initList().reduce((acc, ex) => ({ ...acc, [ex.name]: resolveUnit(ex.name, unitPrefs) }), {})
   );
   const [restDurations, setRestDurations] = useState(() => draft?.restDurations ??
     initList().reduce((acc, ex) => ({ ...acc, [ex.name]: restPrefs[ex.name] ?? REST_DEFAULT }), {})
@@ -153,13 +140,13 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   useEffect(() => {
     if (finishedRef.current) return;
     draftRef.current = {
-      workoutName, dayName, isPlanWorkout, startedAt,
+      workoutName, dayName, isPlanWorkout, scheduleDate, startedAt,
       exercises, units, restDurations, notes: sessionNotes,
     };
     const id = setTimeout(() => saveDraft(draftRef.current), 400);
     return () => clearTimeout(id);
   }, [exercises, units, restDurations, sessionNotes,
-      workoutName, dayName, isPlanWorkout, startedAt]);
+      workoutName, dayName, isPlanWorkout, scheduleDate, startedAt]);
 
   // Eviction comes with no warning, so don't let the debounce swallow the
   // last change when the app goes into the background.
@@ -188,18 +175,17 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   const sessionBestRef = useRef({});
 
   // ── Unit toggle ──────────────────────────────────────────────────────────────
-  function toggleUnit(exIdx, exName, newUnit) {
+  // Units belong to the exercise name, so every card with that name converts.
+  function toggleUnit(exName, newUnit) {
     const oldUnit = units[exName];
     if (oldUnit === newUnit) return;
-    setExercises(prev => prev.map((ex, i) =>
-      i !== exIdx ? ex : {
-        ...ex,
-        sets: ex.sets.map(s => ({
-          ...s,
-          weight: convertWeight(s.weight, oldUnit, newUnit),
-          ...(s.drops && { drops: s.drops.map(d => ({ ...d, weight: convertWeight(d.weight, oldUnit, newUnit) })) }),
-        })),
-      }
+    const convert = s => ({
+      ...s,
+      weight: convertWeight(s.weight, oldUnit, newUnit),
+      ...(s.drops && { drops: s.drops.map(d => ({ ...d, weight: convertWeight(d.weight, oldUnit, newUnit) })) }),
+    });
+    setExercises(prev => prev.map(ex =>
+      ex.name !== exName ? ex : { ...ex, sets: ex.sets.map(convert), warmupSets: (ex.warmupSets ?? []).map(convert) }
     ));
     setUnits(prev => ({ ...prev, [exName]: newUnit }));
     setUnitPref(exName, newUnit);
@@ -233,12 +219,31 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     }));
   }
 
+  /**
+   * What you did for this set last time, in the unit on screen — shown as the
+   * hint and the greyed-out placeholders. Sets beyond last time's count follow
+   * its final set.
+   */
+  function lastSet(ex, setIdx) {
+    const last = lastPerformed(ex.name, history);
+    const s = last?.sets[setIdx] ?? last?.sets.at(-1);
+    if (!s) return null;
+    const unit = units[ex.name];
+    return {
+      weight: s.weight ? convertWeight(s.weight, last.unit, unit) : '',
+      reps: s.reps || '',
+      drops: (s.drops ?? []).map(d => ({ ...d, weight: d.weight ? convertWeight(d.weight, last.unit, unit) : '' })),
+    };
+  }
+
   function adjustReps(exIdx, setIdx, delta) {
+    // From blank, start at the number already showing rather than at zero.
+    const shown = parseInt(lastSet(exercises[exIdx], setIdx)?.reps, 10) || 0;
     setExercises(prev => prev.map((ex, ei) =>
       ei !== exIdx ? ex : {
         ...ex,
         sets: ex.sets.map((s, si) => si !== setIdx ? s : {
-          ...s, reps: String(Math.max(1, (parseInt(s.reps, 10) || 0) + delta)),
+          ...s, reps: String(Math.max(1, (parseInt(s.reps, 10) || shown) + delta)),
         }),
       }
     ));
@@ -246,8 +251,13 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
 
   function toggleDone(exIdx, setIdx) {
     const ex  = exercises[exIdx];
-    const set = ex.sets[setIdx];
-    if (!set.done && !isBodyweight(ex.name) && (!set.weight || !set.reps)) {
+    let set = ex.sets[setIdx];
+    if (!set.done) {
+      // Ticking a blank set logs the numbers it's showing: same as last time.
+      const last = lastSet(ex, setIdx);
+      set = { ...set, weight: set.weight || last?.weight || '', reps: set.reps || last?.reps || '' };
+    }
+    if (!set.done && needsWeight(getMovement(ex.name)) && (!set.weight || !set.reps)) {
       const key = `${exIdx}-${setIdx}`;
       setFlashSet(key);
       setTimeout(() => setFlashSet(null), 700);
@@ -258,7 +268,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     // this one used to fire the rest timer and PR toast from inside it.
     setExercises(prev => {
       const next = prev.map((e, ei) =>
-        ei !== exIdx ? e : { ...e, sets: e.sets.map((s, si) => si !== setIdx ? s : { ...s, done: !s.done }) }
+        ei !== exIdx ? e : { ...e, sets: e.sets.map((s, si) => si !== setIdx ? s : { ...set, done: !s.done }) }
       );
       return next;
     });
@@ -379,11 +389,15 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       if (i !== exIdx || ex.sets.length <= 1) return ex;
       return { ...ex, sets: ex.sets.filter((_, si) => si !== setIdx) };
     }));
-    setLockedSwipe(null);
+    resetSwipe(`${exIdx}-${setIdx}`);
   }
 
   // ── Delete / add exercise ────────────────────────────────────────────────────
   function deleteExercise(exIdx) {
+    const ex = exercises[exIdx];
+    if (hasDoneSet(ex) && !window.confirm(`Remove ${ex.name} and the sets you've logged for it?`)) return;
+    setWarmupPrompt(null);
+    if (lockedSwipe) resetSwipe(lockedSwipe);
     setExercises(prev => prev.filter((_, i) => i !== exIdx));
   }
 
@@ -397,16 +411,24 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     ]);
     setUnits(prev => ({
       ...prev,
-      [movement.name]: unit ?? unitPrefs[movement.name] ?? getDefaultUnit(movement.name),
+      [movement.name]: unit ?? resolveUnit(movement.name, unitPrefs),
     }));
     setRestDurations(prev => ({ ...prev, [movement.name]: restPrefs[movement.name] ?? REST_DEFAULT }));
     setAddingExercise(false);
   }
 
   // ── Warmup sets ──────────────────────────────────────────────────────────────
+  // Built up towards the weight you're about to lift: what's typed in, or else
+  // the suggestion, or else last time's.
   function addWarmupSets(exIdx, count) {
-    setExercises(prev => prev.map((ex, i) =>
-      i !== exIdx ? ex : { ...ex, warmupSets: [...(ex.warmupSets ?? []), ...Array.from({ length: count }, makeSet)] }
+    const ex   = exercises[exIdx];
+    const unit = units[ex.name];
+    const work = Math.max(0, ...ex.sets.map(s => parseFloat(s.weight) || 0))
+      || getSuggestion(ex, unit)?.weight
+      || topWeight(lastPerformed(ex.name, history), unit);
+    const ramp = rampSets(count, work, unit, isBarbell(ex.name));
+    setExercises(prev => prev.map((e, i) =>
+      i !== exIdx ? e : { ...e, warmupSets: [...(e.warmupSets ?? []), ...ramp] }
     ));
   }
 
@@ -449,10 +471,18 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     setExercises(prev => prev.map((ex, i) =>
       i !== exIdx ? ex : { ...ex, warmupSets: ex.warmupSets.filter((_, si) => si !== setIdx) }
     ));
-    setLockedSwipe(null);
+    resetSwipe(`w-${exIdx}-${setIdx}`);
   }
 
   // ── Swipe-to-delete ──────────────────────────────────────────────────────────
+  // Rows are keyed by position, so after a removal the next set takes over the
+  // same element, and would inherit its slid-open transform.
+  function resetSwipe(key) {
+    const el = swipeRefs.current[key];
+    if (el) { el.style.transition = 'none'; el.style.transform = ''; }
+    setLockedSwipe(null);
+  }
+
   function swipeStart(e, key) {
     if (lockedSwipe && lockedSwipe !== key) {
       const el = swipeRefs.current[lockedSwipe];
@@ -506,7 +536,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     setExercises(prev => prev.map((ex, i) =>
       i !== swapIdx ? ex : { name: newMov.name, prescription: old.prescription, sets: old.sets.map(() => makeSet()), warmupSets: [] }
     ));
-    setUnits(prev => ({ ...prev, [newMov.name]: unitPrefs[newMov.name] ?? getDefaultUnit(newMov.name) }));
+    // Keep the unit if the movement is already on another card.
+    setUnits(prev => ({ ...prev, [newMov.name]: prev[newMov.name] ?? resolveUnit(newMov.name, unitPrefs) }));
     setRestDurations(prev => ({ ...prev, [newMov.name]: restPrefs[newMov.name] ?? REST_DEFAULT }));
     setSwapIdx(null);
   }
@@ -522,10 +553,15 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       const unit = units[ex.name];
       return acc + ex.sets.filter(s => s.done).reduce((a, s) => a + setVolumeLb(s, unit), 0);
     }, 0);
-    const today = todayISO();
-    if (activePlan) {
-      const entry = activePlan.schedule.find(e => e.date === today && !e.skipped);
-      if (entry) markScheduleEntry(today, 'done', true);
+    if (totalSets === 0) return;
+    // The day it started: a session that runs past midnight belongs to the
+    // evening it began. A plan session is ticked off by its own scheduled date,
+    // which isn't today when it's done early or late.
+    const date = localISO(new Date(startedAt));
+    if (isPlanWorkout) {
+      const planned = scheduleDate ?? date;
+      markScheduleEntry(planned, 'done', true);
+      markScheduleEntry(planned, 'skipped', false);
     }
     const exerciseData = exercises.map(ex => ({
       name: ex.name, unit: units[ex.name], prescription: ex.prescription,
@@ -537,13 +573,13 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       warmupSets: (ex.warmupSets ?? []).map(s => ({ weight: s.weight, reps: s.reps, done: s.done })),
     }));
     addHistory({
-      id: Date.now(), date: today, name: workoutName, dayName: dayName || workoutName,
+      date, name: workoutName, dayName: dayName || workoutName,
       duration: elapsed, volume: Math.round(totalVolume), sets: totalSets,
       notes: sessionNotes,
       exercises: exerciseData,
     });
     if (onComplete) {
-      const exerciseStrings = exercises.map(ex => `${ex.name} — ${ex.prescription}`);
+      const exerciseStrings = exercises.map(ex => formatExercise(ex.name, ex.prescription));
       onComplete(exerciseStrings, dayName || workoutName);
     }
     endSession();
@@ -552,6 +588,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   }
 
   function handleDiscard() {
+    if (exercises.some(hasDoneSet) && !window.confirm('Discard this workout? The sets you logged will be lost.')) return;
     endSession();
     onClose();
   }
@@ -601,6 +638,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       });
     }
     setLiftedIdx(null);
+    setWarmupPrompt(null);
     setReexpanding(true);
     setTimeout(() => setReexpanding(false), 220);
   }
@@ -696,9 +734,10 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     const key    = isWarmup ? `w-${exIdx}-${setIdx}` : `${exIdx}-${setIdx}`;
     const label  = isWarmup ? `W${setIdx + 1}` : `Set ${setIdx + 1}`;
 
-    const lastData = getLastSets(ex.name, history);
-    const last     = !isWarmup ? lastData?.sets?.[setIdx] : null;
-    const lastW    = last?.weight ? convertWeight(last.weight, lastData.unit, unit) : null;
+    const last     = !isWarmup ? lastSet(ex, setIdx) : null;
+    const lastW    = last?.weight || null;
+    // Nothing logged before? Show what the plan asks for ("8-10", "60s").
+    const target   = !isWarmup ? splitPrescription(ex.prescription)?.target : null;
 
     const drops        = isWarmup ? [] : set.drops ?? [];
     const isCurrent    = !isWarmup && ex.sets.findIndex(x => !x.done) === setIdx;
@@ -750,7 +789,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
             <input
               className={styles.repsInput}
               type="number" inputMode="numeric"
-              placeholder={last?.reps || '—'}
+              placeholder={last?.reps || target || '—'}
               value={set.reps}
               onChange={e => onUpdate(exIdx, setIdx, 'reps', e.target.value)}
             />
@@ -770,7 +809,6 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
         </div>
         {!isWarmup && drops.map((d, di) => {
           const lastD = last?.drops?.[di];
-          const lastDW = lastD?.weight ? convertWeight(lastD.weight, lastData.unit, unit) : null;
           return (
             <div key={`${key}-d${di}`} className={`${styles.dropRow}${set.done ? ' ' + styles.dropRowDone : ''}`}>
               <span className={styles.dropLabel}>↓ Drop{drops.length > 1 ? ` ${di + 1}` : ''}</span>
@@ -778,7 +816,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                 className={styles.weightInput}
                 type="number" inputMode="decimal"
                 aria-label={`Drop ${di + 1} weight`}
-                placeholder={lastDW || '—'}
+                placeholder={lastD?.weight || '—'}
                 value={d.weight}
                 onChange={e => updateDrop(exIdx, setIdx, di, 'weight', e.target.value)}
               />
@@ -834,9 +872,10 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   }
 
   const swapCategory = swapIdx !== null ? getMovement(exercises[swapIdx]?.name)?.category : null;
-  const swapOptions = swapCategory
+  // Something the library doesn't know could be anything, so offer everything.
+  const swapOptions = swapIdx !== null
     ? searchMovements(
-        pickerMovements.filter(m => m.category === swapCategory && m.name !== exercises[swapIdx]?.name),
+        pickerMovements.filter(m => (!swapCategory || m.category === swapCategory) && m.name !== exercises[swapIdx]?.name),
         swapSearch,
       )
     : [];
@@ -952,8 +991,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                   {!collapsedMode && (
                     <div className={styles.titleActions}>
                       <div className={styles.exUnitToggle}>
-                        <button className={`${styles.exUnitBtn}${unit === 'lb' ? ' ' + styles.exUnitActive : ''}`} onClick={() => toggleUnit(exIdx, ex.name, 'lb')}>lb</button>
-                        <button className={`${styles.exUnitBtn}${unit === 'kg' ? ' ' + styles.exUnitActive : ''}`} onClick={() => toggleUnit(exIdx, ex.name, 'kg')}>kg</button>
+                        <button className={`${styles.exUnitBtn}${unit === 'lb' ? ' ' + styles.exUnitActive : ''}`} onClick={() => toggleUnit(ex.name, 'lb')}>lb</button>
+                        <button className={`${styles.exUnitBtn}${unit === 'kg' ? ' ' + styles.exUnitActive : ''}`} onClick={() => toggleUnit(ex.name, 'kg')}>kg</button>
                       </div>
                       {exercises.length > 1 && (
                         <button className={styles.deleteExBtn} onClick={() => deleteExercise(exIdx)}>✕</button>
@@ -980,7 +1019,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                           className={`${styles.actionBtn}${showHistory ? ' ' + styles.actionBtnActive : ''}`}
                           onClick={() => toggleHistoryPanel(ex.name)}
                         >📈</button>
-                        <button className={styles.actionBtn} onClick={() => setSwapIdx(exIdx)}>Swap ↕</button>
+                        <button className={styles.actionBtn} onClick={() => { setSwapSearch(''); setSwapIdx(exIdx); }}>Swap ↕</button>
                       </div>
                     </div>
                     {showWarmupUi && (
@@ -1073,7 +1112,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
         )}
 
         {liftedIdx === null && (
-          <button className={styles.addExerciseBtn} onClick={() => setAddingExercise(true)}>
+          <button className={styles.addExerciseBtn} onClick={() => { setAddSearch(''); setAddingExercise(true); }}>
             + Add exercise
           </button>
         )}
@@ -1089,6 +1128,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
           prsByExercise={prsByExercise}
           notes={sessionNotes}
           onSave={handleSave}
+          onBack={() => setShowSummary(false)}
           onDiscard={handleDiscard}
         />
       )}
@@ -1099,21 +1139,21 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
           <div className={styles.swapBackdrop} onClick={() => setSwapIdx(null)} />
           <div className={styles.swapSheet}>
             <div className={styles.swapHeader}>
-              <span className={styles.swapTitle}>Swap · {swapCategory}</span>
+              <span className={styles.swapTitle}>Swap · {swapCategory ?? 'All movements'}</span>
               <button className={styles.swapClose} onClick={() => setSwapIdx(null)}>✕</button>
             </div>
             <div className={styles.sheetSearchRow}>
               <input
                 className={styles.sheetSearch}
                 type="search"
-                placeholder={`Search ${swapCategory} movements…`}
+                placeholder={`Search ${swapCategory ?? 'all'} movements…`}
                 value={swapSearch}
                 onChange={e => setSwapSearch(e.target.value)}
               />
             </div>
             {swapOptions.length === 0 && (
               <div className={styles.sheetNoMatches}>
-                No {swapCategory} movements match “{swapSearch.trim()}”.
+                No {swapCategory ?? ''} movements match “{swapSearch.trim()}”.
               </div>
             )}
             <div className={styles.swapList}>

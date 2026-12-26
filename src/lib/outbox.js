@@ -83,6 +83,7 @@ export function getState() {
     // catching up a moment later is invisible to them.
     pendingWorkouts: mine(queue).filter(op => op.kind === 'history.create').length,
     failedWorkouts:  mine(parked).filter(op => op.kind === 'history.create').length,
+    failedChanges:   mine(parked).filter(op => op.kind !== 'history.create').length,
   };
 }
 
@@ -103,6 +104,38 @@ export function unsyncedWorkouts() {
     .filter(op => op.kind === 'history.create' && isMine(op, me))
     .map(op => ({ op, parked: isParked }));
   return [...pick(queue, false), ...pick(parked, true)];
+}
+
+/**
+ * The signed-in user's settings changes that haven't reached the server, merged
+ * oldest first. Anything fetched from the server has to have these laid over
+ * it: the settings are whole lists, so showing — and then editing — a list
+ * without a queued change would send that change back out of existence.
+ */
+export function pendingSettings() {
+  const me = currentUserId();
+  return queue
+    .filter(op => op.kind === 'settings.patch' && isMine(op, me))
+    .reduce((acc, op) => ({ ...acc, ...op.body }), {});
+}
+
+/** Same idea for edits and deletes of workouts the server already has. */
+export function pendingHistoryEdits() {
+  const me = currentUserId();
+  const updates = new Map();
+  const removes = new Set();
+  for (const op of queue.filter(o => isMine(o, me))) {
+    if (op.kind === 'history.update') updates.set(op.body.id, op.body.entry);
+    if (op.kind === 'history.remove') removes.add(op.body.id);
+  }
+  return { updates, removes };
+}
+
+/** Throw away a workout the server refused, at the user's request. */
+export function discardParkedWorkout(clientId) {
+  parked = parked.filter(op => !(op.kind === 'history.create' && (op.meta?.clientId ?? op.id) === clientId && isMine(op)));
+  persist();
+  emit();
 }
 
 let seq = 0;

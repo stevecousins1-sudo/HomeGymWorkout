@@ -19,12 +19,17 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
-  const { entry_date, name, day_name, duration, volume, sets, exercises, notes } = req.body;
+  const { entry_date, name, day_name, duration, volume, sets, exercises, notes, client_id } = req.body;
   try {
+    // A repeat of a create we already have changes nothing and gets the stored
+    // row back (DO UPDATE rather than DO NOTHING, which would return no row).
     const result = await pool.query(
-      `INSERT INTO history (user_id, entry_date, name, day_name, duration, volume, sets, exercises, notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-      [req.user.id, entry_date, name, day_name || name, duration || 0, volume || 0, sets || 0, JSON.stringify(exercises || []), notes || null]
+      `INSERT INTO history (user_id, entry_date, name, day_name, duration, volume, sets, exercises, notes, client_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (user_id, client_id) DO UPDATE SET client_id = EXCLUDED.client_id
+       RETURNING *`,
+      [req.user.id, entry_date, name, day_name || name, duration || 0, volume || 0, sets || 0,
+       JSON.stringify(exercises || []), notes || null, client_id || null]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) {

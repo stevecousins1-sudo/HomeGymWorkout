@@ -8,6 +8,7 @@ import Movements from './screens/Movements/Movements';
 import Plans from './screens/Plans/Plans';
 import History from './screens/History/History';
 import Auth from './screens/Auth/Auth';
+import ErrorBoundary from './components/ErrorBoundary/ErrorBoundary';
 import RotateGuard from './components/RotateGuard/RotateGuard';
 import styles from './App.module.css';
 
@@ -18,7 +19,7 @@ if (_savedTheme && _savedTheme !== 'auto') {
 }
 
 function AppShell() {
-  const { user, loading, loadError, retryLoad, theme, syncState, retrySync } = useApp();
+  const { user, loading, loadError, ready, retryLoad, theme, syncState, retrySync } = useApp();
 
   // Keep DOM attribute in sync whenever theme changes after login
   useEffect(() => {
@@ -39,12 +40,24 @@ function AppShell() {
 
   if (!user) return <Auth />;
 
+  // Nothing loaded and nothing saved from last time. Showing an empty app here
+  // would invite edits that overwrite the real data on the server.
+  if (!ready) {
+    return (
+      <div className={styles.unavailable}>
+        <div className={styles.unavailableTitle}>Can't reach the server</div>
+        <p>Your data is safe, but it isn't on this device yet. Check your connection and try again.</p>
+        <button className={styles.retryBtn} onClick={retryLoad}>Retry</button>
+      </div>
+    );
+  }
+
   return (
     <div className={styles.layout}>
       {loadError && (
-        <div className={styles.errorBanner}>
-          Could not reach the server — your data may not have loaded.{' '}
-          <button className={styles.retryBtn} onClick={retryLoad}>Retry</button>
+        <div className={styles.syncBanner}>
+          <span className={styles.syncText}>Offline — showing your saved data. Changes will sync later.</span>
+          <button className={styles.syncRetryBtn} onClick={retryLoad}>Retry</button>
         </div>
       )}
       {syncState?.pendingWorkouts > 0 && (
@@ -68,6 +81,12 @@ function AppShell() {
           <button className={styles.syncRetryBtn} onClick={retrySync}>Retry</button>
         </div>
       )}
+      {syncState?.failedChanges > 0 && (
+        <div className={styles.errorBanner}>
+          <span className={styles.syncText}>Some changes couldn't be saved to your account. They're kept on this device.</span>
+          <button className={styles.syncRetryBtn} onClick={retrySync}>Retry</button>
+        </div>
+      )}
       <main className={styles.content}>
         <Routes>
           <Route path="/" element={<Today />} />
@@ -85,9 +104,11 @@ function AppShell() {
 export default function App() {
   return (
     <AppProvider>
-      <BrowserRouter>
-        <AppShell />
-      </BrowserRouter>
+      <ErrorBoundary>
+        <BrowserRouter>
+          <AppShell />
+        </BrowserRouter>
+      </ErrorBoundary>
       {/* Outside the shell so it also covers the loading and sign-in screens. */}
       <RotateGuard />
     </AppProvider>

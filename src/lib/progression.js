@@ -12,7 +12,7 @@
 // earns a double jump, a maximal one (RPE ≥ 9) holds the weight even if the
 // reps were there.
 
-import { toLb, fromLb } from './strength';
+import { toLb, fromLb, hasDoneSet } from './strength';
 
 // Smallest change you can actually load. Plates go on a barbell in pairs, so
 // the smallest kg plate (1.25) moves the bar by 2.5; dumbbells and cable
@@ -58,11 +58,11 @@ export function parseRepRange(prescription) {
   return null;
 }
 
-/** Most recent sessions containing this exercise, newest first. */
+/** Most recent sessions that actually trained this exercise, newest first. */
 function recentSessions(exName, history, limit = 2) {
   const out = [];
   for (const entry of history || []) {
-    const ex = entry.exercises?.find(e => e.name === exName);
+    const ex = entry.exercises?.find(e => e.name === exName && hasDoneSet(e));
     if (ex) out.push({ date: entry.date, ex });
     if (out.length >= limit) break;
   }

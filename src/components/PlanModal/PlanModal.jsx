@@ -38,7 +38,7 @@ export default function PlanModal({ plan, onClose }) {
 
         <div className={styles.actions}>
           <button className={styles.cancel} onClick={onClose}>Cancel</button>
-          <button className={styles.generate} onClick={handleGenerate}>Generate schedule</button>
+          <button className={styles.generate} disabled={!startDate} onClick={handleGenerate}>Generate schedule</button>
         </div>
       </div>
     </div>

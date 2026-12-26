@@ -223,7 +223,7 @@
   display: flex;
   gap: 12px;
   padding: 16px;
-  padding-bottom: env(safe-area-inset-bottom, 16px);
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
   background: var(--bg-primary);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
@@ -250,4 +250,17 @@
   background: var(--brand);
   color: #fff;
   text-align: center;
+}
+
+.saveBtn:disabled {
+  opacity: 0.45;
+}
+
+.backBtn {
+  display: block;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 6px 0;
+  margin: -14px 0 8px;
 }

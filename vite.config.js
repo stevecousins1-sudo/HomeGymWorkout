@@ -7,7 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'icon.svg'],
+      includeAssets: ['favicon.svg', 'icon.svg', 'apple-touch-icon.png'],
       manifest: {
         name: 'Home Gym Workout',
         short_name: 'GymWorkout',
@@ -19,6 +19,8 @@ export default defineConfig({
         scope: '/',
         start_url: '/',
         icons: [
+          { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: 'icon-512.png', sizes: '512x512', type: 'image/png' },
           {
             src: 'icon.svg',
             sizes: 'any',
@@ -34,22 +36,8 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,woff2}'],
-        runtimeCaching: [
-          {
-            // Cache API responses with network-first (always try network, fall back to cache)
-            urlPattern: /^https?:\/\/.*\/api\//,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              networkTimeoutSeconds: 10,
-              expiration: {
-                maxEntries: 50,
-                maxAgeSeconds: 60 * 60 * 24, // 1 day
-              },
-            },
-          },
-        ],
+        globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        // No API caching here: lib/cache.js keeps the offline copy, per account.
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],
       },

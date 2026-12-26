@@ -44,6 +44,11 @@ async function initDb() {
     ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS theme TEXT DEFAULT 'auto';
     ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS has_machines JSONB;
     ALTER TABLE history ADD COLUMN IF NOT EXISTS notes TEXT;
+    -- Chosen by the client when a workout is saved, so a create that is retried
+    -- because its response got lost returns the first row instead of adding another.
+    ALTER TABLE history ADD COLUMN IF NOT EXISTS client_id TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS history_user_client_idx ON history (user_id, client_id);
+    CREATE INDEX IF NOT EXISTS history_user_date_idx ON history (user_id, entry_date DESC);
     -- bcrypt hash of the one-time recovery code; the code itself is shown to
     -- the user once and never stored.
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_code_hash TEXT;

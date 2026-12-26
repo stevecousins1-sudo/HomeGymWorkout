@@ -3,6 +3,8 @@ import { MOVEMENTS, searchMovements } from '../../data/movements';
 import { buildWorkoutFromMovement, workoutNameForMovement } from '../../data/workoutBuilder';
 import WorkoutOverlay from '../../components/WorkoutOverlay/WorkoutOverlay';
 import WorkoutBuilder from '../../components/WorkoutBuilder/WorkoutBuilder';
+import { confirmReplaceDraft } from '../../lib/draft';
+import { formatExercise } from '../../lib/prescription';
 import { useApp } from '../../context/AppContext';
 import styles from './Workout.module.css';
 
@@ -24,8 +26,15 @@ export default function Workout() {
     return searchMovements(list, search);
   }, [allMovements, filter, search]);
 
+  // Every way of starting a workout on this screen goes through here.
+  function begin(workout) {
+    if (!confirmReplaceDraft()) return;
+    setBuilding(false);
+    setOverlay(workout);
+  }
+
   function startWorkout(movement) {
-    setOverlay({
+    begin({
       name:      workoutNameForMovement(movement),
       dayName:   workoutNameForMovement(movement),
       exercises: buildWorkoutFromMovement(movement, customMovements),
@@ -33,16 +42,11 @@ export default function Workout() {
   }
 
   function startFromTemplate(template) {
-    setOverlay({
+    begin({
       name:      template.name,
       dayName:   template.name,
-      exercises: template.exercises.map(e => `${e.name} — ${e.prescription}`),
+      exercises: template.exercises.map(e => formatExercise(e.name, e.prescription)),
     });
-  }
-
-  function handleBuilderStart({ name, dayName, exercises }) {
-    setBuilding(false);
-    setOverlay({ name, dayName, exercises });
   }
 
   return (
@@ -80,7 +84,8 @@ export default function Workout() {
                     <div className={styles.templateActions}>
                       <button
                         className={styles.templateDeleteBtn}
-                        onClick={() => deleteTemplate(t.id)}
+                        aria-label={`Delete template ${t.name}`}
+                        onClick={() => { if (window.confirm(`Delete the template “${t.name}”?`)) deleteTemplate(t.id); }}
                       >✕</button>
                       <button
                         className={styles.templateStartBtn}
@@ -136,7 +141,7 @@ export default function Workout() {
 
       {building && (
         <WorkoutBuilder
-          onStart={handleBuilderStart}
+          onStart={begin}
           onClose={() => setBuilding(false)}
         />
       )}

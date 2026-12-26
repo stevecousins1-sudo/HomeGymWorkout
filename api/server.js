@@ -8,7 +8,9 @@ const settingsRoutes = require('./routes/settings');
 const app = express();
 
 app.use(cors());
-app.use(express.json());
+// Settings carry whole lists (templates, custom plans, body weight), which can
+// outgrow Express's 100kb default over a few years of use.
+app.use(express.json({ limit: '5mb' }));
 
 app.get('/api/health', (_, res) => res.json({ status: 'ok' }));
 app.use('/api/auth', authRoutes);

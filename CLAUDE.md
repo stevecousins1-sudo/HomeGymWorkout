@@ -13,6 +13,8 @@ npm run dev        # Vite dev server
 npm run build      # production build — run before deploying
 npm run lint       # see baseline below
 npm run preview    # serve the built output
+npm test           # unit tests (vitest, test/)
+npm run e2e        # the real app end to end (e2e/); add words to filter by test name
 
 cd api && npm run dev     # API with --watch
 ```
@@ -22,17 +24,14 @@ baseline rather than expecting zero; most are `react-hooks` v7 rules firing on
 existing patterns, plus `api/` being CommonJS linted as ESM browser code (every
 new `require` in `api/` adds one more `no-undef`).
 
-**There is no test framework** — no test script, no test files, no test
-dependencies. Changes are verified by driving the real app. Chromium is
-preinstalled in Claude Code web sessions at
-`/opt/pw-browsers/chromium-1194/chrome-linux/chrome`; `npm i playwright` in a
-scratch directory and script against it. Pure modules (`lib/strength.js`,
-`lib/progression.js`, the generators) can be tested directly in Node, but only
-after bundling — the app relies on Vite's extensionless import resolution, so
-`node file.mjs` fails on `import ... from './movements'`. Bundle first with
-`npx esbuild test.mjs --bundle --format=esm --platform=node --outfile=out.mjs`
-(add `--define:import.meta.env.VITE_API_URL='"http://test"'` for anything that
-imports `lib/api.js`).
+**Tests.** `npm test` covers the pure modules. `npm run e2e` starts a throwaway
+Postgres, the real API and a production build, then drives Chromium at 375×667
+in Europe/London; it takes about 30 seconds and needs `cd api && npm install
+--no-package-lock` first. Playwright is deliberately not a dependency (Render
+would install it on every deploy), so point `NODE_PATH` at a global install — in
+Claude Code web sessions, `NODE_PATH=/opt/node-tools/node_modules npm run e2e`.
+`SHOTS=<dir>` saves a screenshot of each failure. When fixing a bug, add a test
+to `e2e/tests.mjs` that fails first.
 
 Test anything involving dates in a non-UTC zone — `TZ=Europe/London node …`, or
 `timezoneId: 'Europe/London'` on a Playwright context. The container runs in
@@ -67,9 +66,10 @@ git merge --ff-only <feature-branch>
 git push -u origin claude/create-new-app-URTzX   # this is what triggers Render
 ```
 
-Pushing a feature branch alone deploys nothing. Note that egress to
-`*.onrender.com` is blocked from Claude Code sessions, so the deploy cannot be
-confirmed from here — say so rather than implying it was verified.
+Pushing a feature branch alone deploys nothing. Egress to
+`*.onrender.com` is blocked from Claude Code sessions, but if the Render tools
+are connected, `list_deploys` shows whether the commit went live. Otherwise say
+the deploy is unconfirmed.
 
 The static site and the API deploy from the same blueprint and should ship
 together. If the front end ships without the API, calls using newer settings
@@ -107,6 +107,26 @@ templates, unit and rest preferences — hangs off `useApp()`.
   `historyApi`/`settingsApi` writes for user actions — enqueue them, and
   reconcile optimistic rows via `onOpSynced`. Unsynced workouts are rebuilt
   from the outbox on load (`unsyncedWorkouts()`), not kept in memory.
+- **Settings are whole lists**, so writing one built on incomplete data erases
+  the rest. `AppContext` therefore renders nothing editable until settings are
+  known (`ready`), changes go through `change()` which works from
+  `settingsRef`, and anything fetched has still-queued local changes laid over it
+  (`local`, `pendingSettings()`, `pendingHistoryEdits()`). Keep all three when
+  adding a setting; its default goes in `DEFAULT_SETTINGS`.
+- **Offline copy.** `src/lib/cache.js` keeps the last known settings and history
+  per user in IndexedDB, shown immediately on launch and refreshed behind it. The
+  service worker must not cache `/api/`: it keys by URL, not by account.
+- **Creates are idempotent.** A workout carries a `client_id`, unique per user, so
+  a retry after a lost response returns the existing row.
+- **Plan sessions** are ticked off by `scheduleDate`, passed from Today to the
+  overlay and kept in the draft. Workouts started any other way never touch the
+  plan.
+- **Prescriptions** are parsed only by `lib/prescription.js`; many aren't sets ×
+  reps ("AMRAP 12min", "5/3/1 set"). Plan names missing from the library
+  ("RDL", "Core") are described in `lib/movementLookup.js` — look movements up
+  with `buildMovementMap()`, and never rename them, as history is keyed by name.
+- **Units** resolve through `resolveUnit()`: the movement's own preference, then
+  `unit_prefs['*']` (picked for all), then the default (barbell kg, else lb).
 - **Dates** are local calendar days as `'YYYY-MM-DD'`. Use `todayISO()`,
   `localISO(date)` and `addDaysISO()` from `utils.js`; never derive one with
   `toISOString()`, which gives the UTC date and shifts a day either side of
@@ -143,9 +163,8 @@ list and every generator:
 
 - **User-facing pickers** merge as `[...customMovements, ...MOVEMENTS]` so the
   user's own movements sort above a 168-entry library.
-- **Anywhere a name-keyed `Map` is built** (e.g. `movMap` in `WorkoutOverlay`)
-  merge the other way, `[...MOVEMENTS, ...customMovements]`, so on a name clash
-  the user's definition wins the `Map` insertion.
+- **Name-keyed lookups** use `buildMovementMap(customMovements)`, in which the
+  user's definition wins a name clash.
 - **The generators take the list as an argument**, defaulting to empty:
   `buildWorkoutFromMovement(primary, customMovements)`,
   `buildCustomPlan({ ..., customMovements })`,
@@ -168,6 +187,9 @@ than mobile Safari:
   `components/RotateGuard` covers the screen in landscape instead. Do not reach
   for the `transform: rotate(90deg)` trick — it leaves `vh`/`vw` resolved
   against the pre-rotation viewport and this app depends on fixed positioning.
+- **`env(safe-area-inset-bottom, 16px)` is 0, not 16px**, on phones without an
+  inset: the fallback only applies where `env()` is unsupported. Use
+  `max(16px, env(...))`.
 - **Bottom sheets are height-capped** (`max-height` in `vh`/`dvh`). Any tall
   content inside one needs its own scroll area with the submit control pinned
   outside it, or the button lands off-screen. Prefer `dvh` so iOS measures the

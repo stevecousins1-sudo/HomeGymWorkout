@@ -398,3 +398,7 @@
   background: var(--brand);
   color: #fff;
 }
+
+.startBtn:disabled {
+  opacity: 0.45;
+}

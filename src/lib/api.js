@@ -1,6 +1,7 @@
 const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
 const TOKEN_KEY = 'hgw_token';
 const USER_KEY = 'hgw_user';
+const REQUEST_TIMEOUT_MS = 90000;
 
 function parseJwtExp(token) {
   try {
@@ -41,13 +42,23 @@ export const authStore = {
 async function request(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (authStore.token) headers['Authorization'] = `Bearer ${authStore.token}`;
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  if (res.status === 204) return null;
-  const data = await res.json();
+  // A request on a dead connection can hang for ever and block everything queued
+  // behind it. Generous, because a sleeping server can take a minute to wake.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+  let res, data;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      ...options,
+      headers,
+      signal: abort.signal,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+    if (res.status === 204) return null;
+    data = await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     const err = new Error(data.error || 'Request failed');
     err.status = res.status;
@@ -69,8 +80,11 @@ export const auth = {
     return data;
   },
   async refresh() {
+    const before = authStore.token;
     const data = await request('/api/auth/refresh', { method: 'POST' });
-    authStore.save(data.token, data.user);
+    // Signed out (or in as someone else) while this was in flight: saving it
+    // now would undo that.
+    if (authStore.token === before) authStore.save(data.token, data.user);
     return data;
   },
   // Same deal as register: hands back a replacement code to be shown first.

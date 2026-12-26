@@ -4,10 +4,10 @@ import { formatTimer, formatVolume } from '../../utils';
 import { e1rm, toLb, fromLb, setVolumeLb } from '../../lib/strength';
 import styles from './WorkoutSummary.module.css';
 
-function buildShareText(workoutName, elapsed, exercises, units, totalVolume, prsHit) {
+function buildShareText(workoutName, elapsed, exercises, units, totalVolume, prsHit, volumeUnit) {
   const lines = [
     `💪 ${workoutName}`,
-    `⏱ ${formatTimer(elapsed)}  |  📦 ${formatVolume(totalVolume)} lb vol`,
+    `⏱ ${formatTimer(elapsed)}  |  📦 ${formatVolume(totalVolume, volumeUnit)} volume`,
     '',
   ];
   exercises.forEach(ex => {
@@ -15,7 +15,7 @@ function buildShareText(workoutName, elapsed, exercises, units, totalVolume, prs
     const doneSets = ex.sets.filter(s => s.done);
     const maxW = doneSets.reduce((m, s) => Math.max(m, parseFloat(s.weight) || 0), 0);
     const dropSets = doneSets.filter(s => s.drops?.length > 0).length;
-    lines.push(`• ${ex.name} — ${doneSets.length} sets${maxW > 0 ? ` @ ${maxW} ${unit}` : ''}${dropSets > 0 ? ` (${dropSets} with drops)` : ''}`);
+    lines.push(`• ${ex.name} — ${doneSets.length} set${doneSets.length === 1 ? '' : 's'}${maxW > 0 ? ` @ ${maxW} ${unit}` : ''}${dropSets > 0 ? ` (${dropSets} with drops)` : ''}`);
   });
   if (prsHit.length) {
     lines.push('', '🏆 PRs: ' + prsHit.map(p => p.name).join(', '));
@@ -25,9 +25,9 @@ function buildShareText(workoutName, elapsed, exercises, units, totalVolume, prs
 }
 
 export default function WorkoutSummary({
-  workoutName, elapsed, exercises, units, prsByExercise, notes, onSave, onDiscard,
+  workoutName, elapsed, exercises, units, prsByExercise, notes, onSave, onDiscard, onBack,
 }) {
-  const { saveTemplate } = useApp();
+  const { saveTemplate, globalUnit } = useApp();
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateName, setTemplateName]     = useState(workoutName);
   const [templateSaved, setTemplateSaved]   = useState(false);
@@ -66,11 +66,11 @@ export default function WorkoutSummary({
   });
 
   async function handleShare() {
-    const text = buildShareText(workoutName, elapsed, exercises, units, totalVolume, prsHit);
+    const text = buildShareText(workoutName, elapsed, exercises, units, totalVolume, prsHit, globalUnit);
     if (navigator.share) {
       try { await navigator.share({ title: workoutName, text }); } catch { /* user cancelled */ }
     } else {
-      await navigator.clipboard.writeText(text);
+      try { await navigator.clipboard.writeText(text); } catch { return; }
       setShareStatus('copied');
       setTimeout(() => setShareStatus(null), 2500);
     }
@@ -92,7 +92,8 @@ export default function WorkoutSummary({
   return (
     <div className={styles.overlay}>
       <div className={styles.header}>
-        <div className={styles.completedLabel}>Workout Complete</div>
+        <button className={styles.backBtn} onClick={onBack}>← Back to workout</button>
+        <div className={styles.completedLabel}>{doneSetsTotal > 0 ? 'Workout Complete' : 'Nothing logged yet'}</div>
         <div className={styles.workoutName}>{workoutName}</div>
         <button className={styles.shareBtn} onClick={handleShare}>
           {shareStatus === 'copied' ? '✓ Copied!' : '↑ Share'}
@@ -106,7 +107,7 @@ export default function WorkoutSummary({
             <div className={styles.statLabel}>Duration</div>
           </div>
           <div className={styles.stat}>
-            <div className={styles.statValue}>{formatVolume(totalVolume)}</div>
+            <div className={styles.statValue}>{formatVolume(totalVolume, globalUnit)}</div>
             <div className={styles.statLabel}>Volume</div>
           </div>
           <div className={styles.stat}>
@@ -141,7 +142,7 @@ export default function WorkoutSummary({
               <div key={i} className={styles.exRow}>
                 <div className={styles.exName}>{ex.name}</div>
                 <div className={styles.exMeta}>
-                  {doneSets.length} sets{maxW > 0 ? ` · ${maxW} ${unit} max` : ''}
+                  {doneSets.length} set{doneSets.length === 1 ? '' : 's'}{maxW > 0 ? ` · ${maxW} ${unit} max` : ''}
                   {dropSets > 0 ? ` · ${dropSets} with drops` : ''}
                 </div>
               </div>
@@ -180,7 +181,9 @@ export default function WorkoutSummary({
 
       <div className={styles.actionRow}>
         <button className={styles.discardBtn} onClick={onDiscard}>Discard</button>
-        <button className={styles.saveBtn} onClick={onSave}>Save & Close</button>
+        <button className={styles.saveBtn} onClick={onSave} disabled={doneSetsTotal === 0}>
+          {doneSetsTotal > 0 ? 'Save & Close' : 'Tick a set to save'}
+        </button>
       </div>
     </div>
   );

@@ -1,0 +1,474 @@
+import { assert, account, signIn, day, session, ex, template, poll } from './helpers.mjs';
+
+const card = (page, name) => page.locator('[class*="exerciseCard"]').filter({ has: page.locator('[class*="exerciseName"]', { hasText: new RegExp(`^${name}$`) }) });
+const weights = c => c.locator('[class*="setRow"] input[class*="weightInput"]');
+const reps = c => c.locator('[class*="setRow"] input[class*="repsInput"]');
+const ticks = c => c.locator('button[class*="completeBtn"]');
+const names = page => page.locator('[class*="exerciseName"]').allTextContents();
+
+async function startTemplate(page, WEB, acc) {
+  await signIn(page, WEB, acc, '/workout');
+  await page.getByText(/My Templates/).click();
+  await page.locator('[class*="templateStartBtn"]').first().click();
+  await page.getByText('Finish', { exact: true }).waitFor();
+}
+async function save(page) {
+  await page.getByText('Finish', { exact: true }).click();
+  await page.getByText('Save & Close').click();
+}
+const synced = (acc, n = 1) => poll(async () => { const h = await acc.api('/api/history'); assert.equal(h.length, n, 'workouts on server'); return h; });
+const planToday = (dayName, extra = [], more = {}) => ({
+  planId: 'x', planName: 'My plan', startDate: day(-7),
+  schedule: [{ date: day(0), dayName, week: 1, skipped: false, done: false }, ...extra], ...more,
+});
+
+export default {
+  // ── Data safety ───────────────────────────────────────────────────────────
+  'settings that fail to load are never overwritten': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { custom_movements: [{ name: 'Yoke walk', category: 'Legs', equipment: 'Other', custom: true }] } });
+    await page.route('**/api/settings', r => r.request().method() === 'GET' ? r.abort() : r.continue());
+    await signIn(page, WEB, acc, '/movements').catch(() => {});
+    const add = page.getByText('+ Add', { exact: true });
+    if (await add.isVisible().catch(() => false)) {
+      await add.click();
+      await page.getByPlaceholder('e.g. Landmine squat').fill('Sled push');
+      await page.getByText('Save movement').click();
+      await page.waitForTimeout(1500);
+    }
+    const s = await acc.api('/api/settings');
+    assert.ok(s.custom_movements.some(m => m.name === 'Yoke walk'), 'existing custom movement was wiped');
+  },
+
+  'a queued settings change survives a reload and a second edit': async ({ page, API, WEB }) => {
+    const acc = await account(API);
+    let block = true;
+    await page.route('**/api/settings', r => r.request().method() === 'PATCH' && block ? r.abort() : r.continue());
+    await signIn(page, WEB, acc, '/movements');
+    const add = async n => {
+      await page.getByText('+ Add', { exact: true }).click();
+      await page.getByPlaceholder('e.g. Landmine squat').fill(n);
+      await page.getByText('Save movement').click();
+    };
+    await add('Alpha lift');
+    await page.waitForTimeout(300);
+    await page.reload();
+    await page.getByText('+ Add', { exact: true }).waitFor();
+    await add('Beta lift');
+    block = false;
+    await poll(async () => {
+      const got = (await acc.api('/api/settings')).custom_movements.map(m => m.name).sort();
+      assert.deepEqual(got, ['Alpha lift', 'Beta lift']);
+    }, 12000);
+  },
+
+  'a workout whose response is lost is not saved twice': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press']) } });
+    let dropped = false;
+    await page.route('**/api/history', async r => {
+      if (r.request().method() === 'POST' && !dropped) { dropped = true; await r.fetch(); return r.abort(); }
+      return r.continue();
+    });
+    await startTemplate(page, WEB, acc);
+    await weights(card(page, 'Bench press')).first().fill('80');
+    await reps(card(page, 'Bench press')).first().fill('8');
+    await ticks(card(page, 'Bench press')).first().click();
+    await save(page);
+    await poll(async () => assert.ok(await page.evaluate(() => JSON.parse(localStorage.hgw_outbox || '[]').length === 0)), 12000);
+    assert.equal((await acc.api('/api/history')).length, 1);
+  },
+
+  'a workout deleted offline stays deleted after a reload': async ({ page, API, WEB }) => {
+    const acc = await account(API, { history: [session('Old day', day(-1), [ex('Squat', 'kg', [[100, 5]])])] });
+    await page.route('**/api/history/*', r => r.request().method() === 'DELETE' ? r.abort() : r.continue());
+    await signIn(page, WEB, acc, '/history');
+    page.on('dialog', d => d.accept());
+    await page.getByText('Old day').click();
+    await page.getByText('Delete', { exact: true }).click();
+    await page.reload();
+    await page.getByText('Workouts', { exact: true }).waitFor();
+    await page.waitForTimeout(800);
+    assert.equal(await page.getByText('Old day').count(), 0);
+  },
+
+  'the app opens with your data when the server is unreachable': async ({ page, API, WEB }) => {
+    const acc = await account(API, { history: [session('Leg day', day(-1), [ex('Squat', 'kg', [[100, 5]])])] });
+    await signIn(page, WEB, acc, '/history');
+    await page.getByText('Leg day').waitFor();
+    await page.waitForTimeout(500);
+    await page.route('**/api/**', r => r.abort());
+    await page.reload();
+    await page.getByText('Leg day').waitFor();
+  },
+
+  'signing out during a slow token refresh stays signed out': async ({ page, API, WEB }) => {
+    const acc = await account(API);
+    await page.route('**/api/auth/refresh', async r => { await new Promise(s => setTimeout(s, 1500)); await r.continue().catch(() => {}); });
+    await signIn(page, WEB, acc);
+    await page.getByText('Sign out').click();
+    await page.waitForTimeout(2500);
+    assert.equal(await page.evaluate(() => localStorage.hgw_token ?? null), null);
+  },
+
+  'importing a malformed backup does not crash': async ({ page, API, WEB }) => {
+    const acc = await account(API, { history: [session('Leg day', day(-1), [ex('Squat', 'kg', [[100, 5]])])] });
+    await signIn(page, WEB, acc, '/history');
+    const file = [{ name: 'No date' }, { date: day(-3), name: 'Good one', exercises: [{ name: 'Squat' }] }];
+    await page.locator('input[type=file]').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+    await page.getByText('Good one').click();
+    await page.getByText('MOVEMENTS', { exact: true }).waitFor();
+  },
+
+  'importing keeps two same-named workouts from one day': async ({ page, API, WEB }) => {
+    const acc = await account(API);
+    await signIn(page, WEB, acc, '/history');
+    const e = (id, w) => ({ id, date: day(-3), name: 'Double', duration: 100, volume: w, sets: 1, exercises: [ex('Squat', 'kg', [[w, 5]])] });
+    const up = () => page.locator('input[type=file]').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([e('a', 50), e('b', 60)])) });
+    await up();
+    await synced(acc, 2);
+    await up();
+    await page.getByText(/already present/).waitFor();
+    assert.equal((await acc.api('/api/history')).length, 2);
+  },
+
+  // ── Workout screen ────────────────────────────────────────────────────────
+  'tapping a handle by touch lifts the exercise and it stays lifted': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press'], ['Squat'], ['Deadlift']) } });
+    await startTemplate(page, WEB, acc);
+    await page.getByLabel('Move Bench press').tap();
+    await page.waitForTimeout(400);
+    await page.getByText('Move here').last().tap();
+    assert.deepEqual(await names(page), ['Squat', 'Deadlift', 'Bench press']);
+  },
+
+  'removing a set does not leave the next one swiped open': async ({ page, API, WEB, context }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press']) } });
+    await startTemplate(page, WEB, acc);
+    const row = card(page, 'Bench press').locator('[class*="setRow"]').nth(1);
+    const b = await row.boundingBox();
+    const cdp = await context.newCDPSession(page);
+    const t = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: b.y + 8 }] });
+    await t('touchStart', b.x + 60); for (const d of [20, 40, 55]) await t('touchMove', b.x + 60 - d);
+    await t('touchMove', b.x - 30 < 1 ? 1 : b.x - 30); await t('touchEnd');
+    // Narrow start point may not reach the lock distance; drive the rest from the right.
+    await t('touchStart', b.x + 250); for (const d of [30, 60, 90]) await t('touchMove', b.x + 250 - d); await t('touchEnd');
+    await page.waitForTimeout(300);
+    await card(page, 'Bench press').getByText('Remove').nth(1).click();
+    await page.waitForTimeout(400);
+    assert.equal(await weights(card(page, 'Bench press')).count(), 2);
+    const after = await card(page, 'Bench press').locator('[class*="setRow"]').nth(1).boundingBox();
+    assert.ok(Math.abs(after.x - b.x) < 2, `next row is shifted by ${after.x - b.x}px`);
+  },
+
+  'switching units converts warm-ups and every copy of the exercise': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Squat', '1×5'], ['Squat', '1×10']), unit_prefs: { Squat: 'kg' } } });
+    await startTemplate(page, WEB, acc);
+    const cards = card(page, 'Squat');
+    await weights(cards.nth(0)).first().fill('100');
+    await weights(cards.nth(1)).first().fill('60');
+    await cards.nth(0).getByText('Warmup', { exact: true }).click();
+    await cards.nth(0).locator('[class*="warmupAddBtn"]').click();
+    await weights(cards.nth(0)).first().fill('40');
+    await cards.nth(0).getByText('lb', { exact: true }).first().click();
+    assert.equal(await weights(cards.nth(0)).first().inputValue(), '88.2');
+    assert.equal(await weights(cards.nth(1)).first().inputValue(), '132.3');
+  },
+
+  'exercises done without weight can be ticked': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Pull-up'], ['Core'], ['Dips']) } });
+    await startTemplate(page, WEB, acc);
+    for (const n of ['Pull-up', 'Core', 'Dips']) {
+      await reps(card(page, n)).first().fill('10');
+      await ticks(card(page, n)).first().click();
+      assert.equal(await card(page, n).locator('[class*="rpeBar"]').count(), 1, `${n} was not ticked`);
+    }
+  },
+
+  'an exercise outside the library can be swapped': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Metcon']) } });
+    await startTemplate(page, WEB, acc);
+    await page.getByText('Swap ↕').click();
+    assert.equal(await page.getByText(/null/).count(), 0);
+    assert.ok(await page.locator('[class*="swapOption"]').count() > 0);
+  },
+
+  'finishing by accident can be undone': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press']) } });
+    await startTemplate(page, WEB, acc);
+    await weights(card(page, 'Bench press')).first().fill('80');
+    await page.getByText('Finish', { exact: true }).click();
+    await page.getByText(/Back to workout/).click();
+    assert.equal(await weights(card(page, 'Bench press')).first().inputValue(), '80');
+  },
+
+  'a workout with nothing ticked is not saved': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press']) } });
+    await startTemplate(page, WEB, acc);
+    await page.getByText('Finish', { exact: true }).click();
+    const s = page.getByText('Save & Close');
+    if (await s.isEnabled().catch(() => false)) await s.click();
+    await page.waitForTimeout(800);
+    assert.equal((await acc.api('/api/history')).length, 0);
+  },
+
+  'a redo keeps the rep target, so it still suggests progress': async ({ page, API, WEB }) => {
+    const acc = await account(API, { history: [session('Leg day', day(-1), [ex('Squat', 'kg', [[100, 10], [100, 10]])])] });
+    await signIn(page, WEB, acc, '/history');
+    await page.getByText('↺ Redo').click();
+    await page.getByText('102.5 kg × 8').waitFor();
+  },
+
+  'a skipped exercise does not hide what you last lifted': async ({ page, API, WEB }) => {
+    const acc = await account(API, {
+      settings: { templates: template(['Squat']), unit_prefs: { Squat: 'kg' } },
+      history: [session('A', day(-5), [ex('Squat', 'kg', [[100, 9]])]), session('B', day(-1), [ex('Squat', 'kg', [['', '', false]])])],
+    });
+    await startTemplate(page, WEB, acc);
+    await page.getByText('100 kg × 10').waitFor();
+  },
+
+  // ── Plans ─────────────────────────────────────────────────────────────────
+  "an unrelated workout does not tick off today's plan session": async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { active_plan: planToday('Legs B'), templates: template(['Bench press', '1×5']) } });
+    await startTemplate(page, WEB, acc);
+    await weights(card(page, 'Bench press')).first().fill('80');
+    await reps(card(page, 'Bench press')).first().fill('5');
+    await ticks(card(page, 'Bench press')).first().click();
+    await save(page);
+    await synced(acc);
+    await page.waitForTimeout(500);
+    assert.equal((await acc.api('/api/settings')).active_plan.schedule[0].done, false);
+  },
+
+  'starting a later session early ticks off that session': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { active_plan: planToday('Legs B', [{ date: day(2), dayName: 'Push A', week: 1, skipped: false, done: false }]) } });
+    await signIn(page, WEB, acc);
+    await page.locator('[class*="stripChip"]').nth(1).click();
+    await page.getByText('Start early').click();
+    const c = page.locator('[class*="exerciseCard"]').first();
+    await weights(c).first().fill('80'); await reps(c).first().fill('8'); await ticks(c).first().click();
+    await save(page);
+    await poll(async () => assert.deepEqual((await acc.api('/api/settings')).active_plan.schedule.map(e => e.done), [false, true]));
+  },
+
+  'a quick start does not rewrite a custom plan day of the same name': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { active_plan: planToday('Push A', [], { isCustom: true, exerciseTemplates: { 'Push A': ['OHP — 3×5'] } }) } });
+    await signIn(page, WEB, acc);
+    await page.locator('[class*="quickStart"]').first().click();
+    const c = page.locator('[class*="exerciseCard"]').first();
+    await weights(c).first().fill('80'); await reps(c).first().fill('8'); await ticks(c).first().click();
+    await save(page);
+    await synced(acc);
+    await page.waitForTimeout(500);
+    assert.deepEqual((await acc.api('/api/settings')).active_plan.exerciseTemplates['Push A'], ['OHP — 3×5']);
+  },
+
+  'a plan cannot be started without a date': async ({ page, API, WEB }) => {
+    const acc = await account(API);
+    await signIn(page, WEB, acc, '/plans');
+    await page.locator('[class*="planCard"]').first().click();
+    await page.getByText('Start this plan').click();
+    await page.locator('input[type=date]').fill('');
+    const go = page.getByText('Generate schedule');
+    if (await go.isEnabled()) await go.click();
+    await page.waitForTimeout(600);
+    const plan = (await acc.api('/api/settings')).active_plan;
+    assert.ok(!plan || /^\d{4}-/.test(plan.schedule[0].date), 'saved a schedule with no real dates');
+  },
+
+  // ── History ───────────────────────────────────────────────────────────────
+  'records show each lift in the unit it was done in': async ({ page, API, WEB }) => {
+    const acc = await account(API, { history: [
+      session('A', day(-5), [ex('Squat', 'lb', [[230, 1]])]), session('B', day(-1), [ex('Squat', 'kg', [[100, 10]])]),
+    ] });
+    await signIn(page, WEB, acc, '/history');
+    await page.getByText('Records', { exact: true }).click();
+    await page.getByText(/from 100 kg × 10/).waitFor();
+    await page.getByText(/230 lb heaviest/).waitFor();
+  },
+
+  'body weight in mixed units is charted on one scale': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { global_unit: 'kg', body_weight_log: [{ date: day(-2), weight: 176.4, unit: 'lb' }, { date: day(-1), weight: 80, unit: 'kg' }, { date: day(0), weight: 81, unit: 'kg' }] } });
+    await signIn(page, WEB, acc, '/history');
+    await page.getByText('Weight', { exact: true }).click();
+    const labels = (await page.locator('svg text').allTextContents()).map(parseFloat).filter(n => n > 40);
+    assert.ok(labels.length && Math.max(...labels) < 90, `axis runs to ${Math.max(...labels)}`);
+  },
+
+  'an open workout updates once it finishes syncing': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press', '1×5']) } });
+    let hold = true;
+    await page.route('**/api/history', async r => { if (r.request().method() === 'POST') while (hold) await new Promise(s => setTimeout(s, 50)); await r.continue(); });
+    await startTemplate(page, WEB, acc);
+    await weights(card(page, 'Bench press')).first().fill('80');
+    await reps(card(page, 'Bench press')).first().fill('5');
+    await ticks(card(page, 'Bench press')).first().click();
+    await save(page);
+    await page.locator('[class*="cardName"]').first().click();
+    await page.getByText(/Still syncing/).waitFor();
+    hold = false;
+    await page.getByText('✎ Edit sets').waitFor();
+  },
+
+  'shared text states the volume unit once': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press', '1×5']), unit_prefs: { 'Bench press': 'kg' } } });
+    await page.addInitScript(() => { Object.defineProperty(navigator, 'share', { value: d => { window.__shared = d.text; return Promise.resolve(); } }); });
+    await startTemplate(page, WEB, acc);
+    await weights(card(page, 'Bench press')).first().fill('81');
+    await reps(card(page, 'Bench press')).first().fill('5');
+    await ticks(card(page, 'Bench press')).first().click();
+    await page.getByText('Finish', { exact: true }).click();
+    await page.getByText('↑ Share').click();
+    const text = await page.evaluate(() => window.__shared);
+    assert.ok(!/lb lb/.test(text) && !/\d\.\d+ lb/.test(text.split('\n')[1]), text.split('\n')[1]);
+  },
+
+  // ── Features ──────────────────────────────────────────────────────────────
+  'an account can be created, signed out of and signed back in to': async ({ page, WEB }) => {
+    const email = `ui${Date.now()}@example.com`;
+    await page.goto(WEB);
+    await page.locator('[class*="tab"]', { hasText: /create|register|sign up/i }).first().click();
+    await page.locator('input[type=email]').fill(email);
+    for (const p of await page.locator('input[type=password]').all()) await p.fill('password1');
+    await page.locator('button[type=submit]').click();
+    await page.getByText(/I've saved it/).click();
+    await page.getByText('No active plan').waitFor();
+    await page.getByText('Sign out').click();
+    await page.locator('input[type=email]').fill(email);
+    await page.locator('input[type=password]').first().fill('password1');
+    await page.locator('button[type=submit]').click();
+    await page.getByText('No active plan').waitFor();
+  },
+
+  'ticking a blank set logs the same as last time': async ({ page, API, WEB }) => {
+    const acc = await account(API, {
+      settings: { templates: template(['Squat', '2×8-10']), unit_prefs: { Squat: 'kg' } },
+      history: [session('A', day(-5), [ex('Squat', 'kg', [[100, 9]])])],
+    });
+    await startTemplate(page, WEB, acc);
+    const c = card(page, 'Squat');
+    await ticks(c).nth(0).tap();
+    await ticks(c).nth(1).tap();
+    await save(page);
+    const [latest] = await synced(acc, 2);
+    assert.deepEqual(latest.exercises[0].sets.map(s => [s.weight, s.reps, s.done]), [['100', '9', true], ['100', '9', true]]);
+  },
+
+  'a first-time weighted set still needs its numbers': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press']) } });
+    await startTemplate(page, WEB, acc);
+    await ticks(card(page, 'Bench press')).first().click();
+    assert.equal(await page.locator('[class*="rpeBar"]').count(), 0);
+  },
+
+  'warm-ups ramp up to the working weight': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Squat', '1×5']), unit_prefs: { Squat: 'kg' } } });
+    await startTemplate(page, WEB, acc);
+    const c = card(page, 'Squat');
+    await weights(c).first().fill('100');
+    await c.getByText('Warmup', { exact: true }).click();
+    await c.locator('[class*="warmupAddBtn"]').click();
+    assert.deepEqual([await weights(c).nth(0).inputValue(), await weights(c).nth(1).inputValue()], ['50', '75']);
+  },
+
+  'drop sets are saved and count towards volume': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press', '1×8']), unit_prefs: { 'Bench press': 'lb' } } });
+    await startTemplate(page, WEB, acc);
+    const c = card(page, 'Bench press');
+    await weights(c).first().fill('100'); await reps(c).first().fill('8');
+    await c.getByText('↓ Add drop').click();
+    await c.getByLabel('Drop 1 weight').fill('60'); await c.getByLabel('Drop 1 reps').fill('10');
+    await ticks(c).first().click();
+    await save(page);
+    const [h] = await synced(acc);
+    assert.equal(Number(h.volume), 1400);
+    assert.deepEqual(h.exercises[0].sets[0].drops, [{ weight: '60', reps: '10' }]);
+  },
+
+  'rest can be extended, and a new set restarts it': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Core', '3×12']) } });
+    await startTemplate(page, WEB, acc);
+    const left = async () => { const [m, s] = (await page.locator('[class*="countdown"]').textContent()).split(':').map(Number); return m * 60 + s; };
+    await ticks(card(page, 'Core')).first().click();
+    await page.getByLabel('Rest 15 seconds longer').click();
+    await poll(async () => assert.ok(await left() > 95));
+    await ticks(card(page, 'Core')).nth(1).click();
+    await poll(async () => assert.ok(await left() <= 90));
+  },
+
+  'an interrupted workout can be resumed and still ticks its own plan day': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { active_plan: planToday('Legs B', [{ date: day(2), dayName: 'Push A', week: 1, skipped: false, done: false }]) } });
+    await signIn(page, WEB, acc);
+    await page.locator('[class*="stripChip"]').nth(1).click();
+    await page.getByText('Start early').click();
+    const c = page.locator('[class*="exerciseCard"]').first();
+    await weights(c).first().fill('80'); await reps(c).first().fill('8'); await ticks(c).first().click();
+    await page.waitForTimeout(600);
+    await page.reload();
+    await page.getByText('Resume', { exact: true }).click();
+    assert.equal(await weights(page.locator('[class*="exerciseCard"]').first()).first().inputValue(), '80');
+    await save(page);
+    await poll(async () => assert.deepEqual((await acc.api('/api/settings')).active_plan.schedule.map(e => e.done), [false, true]));
+  },
+
+  'a skipped session can be un-skipped': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { active_plan: planToday('Legs B') } });
+    await signIn(page, WEB, acc);
+    await page.getByText('Skip', { exact: true }).click();
+    await page.getByText('Undo skip').click();
+    await page.getByText('SCHEDULED TODAY').waitFor();
+  },
+
+  'a custom movement can be edited and reaches the workout builder': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { custom_movements: [{ name: 'Yoke walk', category: 'Legs', equipment: 'Other', custom: true }] } });
+    await signIn(page, WEB, acc, '/movements');
+    await page.getByLabel('Edit Yoke walk').click();
+    await page.locator('[class*="optionPill"]', { hasText: /^Back$/ }).click();
+    await page.getByText('Save movement').click();
+    await poll(async () => assert.equal((await acc.api('/api/settings')).custom_movements[0].category, 'Back'));
+    await page.locator('nav').getByText('Workout', { exact: true }).click();
+    await page.getByText('Build custom workout').click();
+    await page.locator('[class*="catCard"]').nth(1).click();
+    await page.locator('[class*="exRow"]', { hasText: 'Yoke walk' }).waitFor();
+  },
+
+  'the unit picked for all movements is the one workouts use': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press'], ['DB row']) } });
+    await signIn(page, WEB, acc, '/movements');
+    await page.locator('[class*="globalBtn"]', { hasText: 'kg' }).click();
+    await page.locator('nav').getByText('Workout', { exact: true }).click();
+    await page.getByText(/My Templates/).click();
+    await page.locator('[class*="templateStartBtn"]').click();
+    assert.equal(await card(page, 'DB row').locator('[class*="unitLabel"]').first().textContent(), 'kg');
+  },
+
+  'progress shows weekly volume and stalled lifts': async ({ page, API, WEB }) => {
+    const acc = await account(API, { history: [-36, -29, -22, -15, -8, -1].map(d => session('A', day(d), [ex('Squat', 'kg', [[100, 5]])])) });
+    await signIn(page, WEB, acc, '/history');
+    await page.getByText('Progress', { exact: true }).click();
+    await page.getByText(/Stalled/).click();
+    await page.getByText(/estimated 1RM/).waitFor();
+  },
+
+  'editing a workout keeps the correction after a reload': async ({ page, API, WEB }) => {
+    const acc = await account(API, { history: [session('Leg day', day(-1), [ex('Squat', 'lb', [[1000, 5]])])] });
+    await signIn(page, WEB, acc, '/history');
+    await page.getByText('Leg day').click();
+    await page.getByText('✎ Edit sets').click();
+    await page.locator('[class*="editInput"]').first().fill('100');
+    await page.getByText('Save changes').click();
+    await page.getByText('500 lb').waitFor();
+    await poll(async () => assert.equal(Number((await acc.api('/api/history'))[0].volume), 500));
+  },
+
+  'nothing overflows sideways on a small phone': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { active_plan: planToday('Legs B') }, history: [session('A', day(-1), [ex('Squat', 'kg', [[100, 5]])])] });
+    await signIn(page, WEB, acc);
+    for (const p of ['/', '/workout', '/movements', '/plans', '/history']) {
+      await page.goto(WEB + p);
+      await page.locator('nav').waitFor();
+      await page.waitForTimeout(200);
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(over <= 0, `${p} is ${over}px too wide`);
+    }
+  },
+};

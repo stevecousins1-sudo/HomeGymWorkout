@@ -246,7 +246,7 @@
 .bottomBar {
   position: sticky;
   bottom: 0;
-  padding: 12px 16px env(safe-area-inset-bottom, 12px);
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
   background: var(--bg-primary);
   border-top: 1px solid var(--border);
 }

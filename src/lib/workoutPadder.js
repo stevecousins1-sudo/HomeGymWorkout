@@ -1,4 +1,6 @@
 import { MOVEMENTS } from '../data/movements';
+import { buildMovementMap } from './movementLookup';
+import { parseExercise, formatExercise, splitPrescription, setCount } from './prescription';
 
 // Time estimates (minutes)
 const SET_MIN         = 2.5;  // avg time per working set, including rest
@@ -9,24 +11,14 @@ const TARGET_MIN      = 45;
 const MAX_SETS_PER_EX = 5;
 const MAX_EXERCISES   = 10;
 
-function parseSetCount(presc) {
-  const m = presc?.match(/^(\d+)/);
-  return m ? Math.max(1, parseInt(m[1], 10)) : 3;
-}
-
-function parseReps(presc) {
-  // Match the part after × (handles "8", "8-10", "FSL", "60s", etc.)
-  const m = presc?.match(/×(\S+)/);
-  return m ? m[1] : '10';
-}
-
 function estimateMinutes(items) {
   const totalSets = items.reduce((a, e) => a + e.setCount, 0);
   return SESSION_OVER_MIN + items.length * EX_TRANS_MIN + totalSets * SET_MIN;
 }
 
+/** Only sets × reps work can take extra sets; "AMRAP 12min" stays as written. */
 function buildStr(ex) {
-  return `${ex.name} — ${ex.setCount}×${ex.reps}`;
+  return ex.reps == null ? ex.source : formatExercise(ex.name, `${ex.setCount}×${ex.reps}`);
 }
 
 /**
@@ -47,10 +39,9 @@ export function padToMinDuration(exerciseStrings, { targetMinutes = TARGET_MIN, 
   if (!exerciseStrings?.length) return exerciseStrings;
 
   const parsed = exerciseStrings.map(str => {
-    const sep = str.indexOf(' — ');
-    const name = sep >= 0 ? str.slice(0, sep).trim() : str.trim();
-    const presc = sep >= 0 ? str.slice(sep + 3).trim() : '3×10';
-    return { name, prescription: presc, setCount: parseSetCount(presc), reps: parseReps(presc) };
+    const { name, prescription } = parseExercise(str);
+    const split = splitPrescription(prescription || '3×10');
+    return { source: str, name, setCount: setCount(prescription), reps: split ? split.target || '10' : null };
   });
 
   let est = estimateMinutes(parsed);
@@ -62,7 +53,7 @@ export function padToMinDuration(exerciseStrings, { targetMinutes = TARGET_MIN, 
     madeProgress = false;
     for (const ex of parsed) {
       if (est >= targetMinutes) break;
-      if (ex.setCount < MAX_SETS_PER_EX) {
+      if (ex.reps != null && ex.setCount < MAX_SETS_PER_EX) {
         ex.setCount++;
         est += SET_MIN;
         madeProgress = true;
@@ -74,7 +65,7 @@ export function padToMinDuration(exerciseStrings, { targetMinutes = TARGET_MIN, 
 
   // ── Step 2: add more exercises from the same categories ──────────────────
   const library   = [...customMovements, ...MOVEMENTS];
-  const movByName = new Map(library.map(m => [m.name.toLowerCase(), m]));
+  const movByName = buildMovementMap(customMovements);
   const existingNames = new Set(parsed.map(e => e.name.toLowerCase()));
 
   // Which categories are already in this workout?
@@ -88,7 +79,7 @@ export function padToMinDuration(exerciseStrings, { targetMinutes = TARGET_MIN, 
 
   // Infer prescription style: prefer a simple "N×reps" from the majority
   const inferReps = parsed.find(e => /^\d+$/.test(e.reps))?.reps
-    ?? parsed[0]?.reps
+    ?? parsed.find(e => /^\d+-\d+$/.test(e.reps))?.reps
     ?? '10';
   const inferSets = 3;
 
@@ -100,7 +91,7 @@ export function padToMinDuration(exerciseStrings, { targetMinutes = TARGET_MIN, 
 
   for (const cand of candidates) {
     if (est >= targetMinutes || parsed.length >= MAX_EXERCISES) break;
-    parsed.push({ name: cand.name, prescription: `${inferSets}×${inferReps}`, setCount: inferSets, reps: inferReps });
+    parsed.push({ name: cand.name, setCount: inferSets, reps: inferReps });
     est += EX_TRANS_MIN + inferSets * SET_MIN;
     existingNames.add(cand.name.toLowerCase());
   }
@@ -111,10 +102,6 @@ export function padToMinDuration(exerciseStrings, { targetMinutes = TARGET_MIN, 
 /** Returns estimated workout duration in minutes for a set of exercise strings. */
 export function estimateWorkoutMinutes(exerciseStrings) {
   if (!exerciseStrings?.length) return 0;
-  const parsed = exerciseStrings.map(str => {
-    const sep = str.indexOf(' — ');
-    const presc = sep >= 0 ? str.slice(sep + 3).trim() : '3×10';
-    return { setCount: parseSetCount(presc) };
-  });
+  const parsed = exerciseStrings.map(str => ({ setCount: setCount(parseExercise(str).prescription) }));
   return Math.round(estimateMinutes(parsed));
 }

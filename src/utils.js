@@ -1,3 +1,6 @@
+import { MOVEMENTS } from './data/movements';
+import { LB_PER_KG } from './lib/strength';
+
 export function formatDate(isoDateStr) {
   const d = new Date(isoDateStr + 'T00:00:00');
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -13,8 +16,10 @@ export function formatDuration(seconds) {
   return `${Math.floor(seconds / 60)} min`;
 }
 
-export function formatVolume(lbs) {
-  return lbs > 0 ? `${lbs.toLocaleString()} lb` : '—';
+/** Volume is stored in pounds; show it in the unit the user thinks in. */
+export function formatVolume(lbs, unit = 'lb') {
+  const v = Math.round(unit === 'kg' ? lbs / LB_PER_KG : lbs);
+  return v > 0 ? `${v.toLocaleString()} ${unit}` : '—';
 }
 
 export function getGreeting() {
@@ -122,7 +127,6 @@ export function convertWeight(value, fromUnit, toUnit) {
   return value;
 }
 
-import { MOVEMENTS } from './data/movements';
 
 const _movementMap = new Map(MOVEMENTS.map(m => [m.name.toLowerCase(), m]));
 
@@ -136,6 +140,11 @@ export function getDefaultUnit(movementName) {
     lower.includes('press') || lower.includes('romanian') || lower.includes('rdl') ||
     lower.includes('clean') || lower.includes('snatch') || lower.includes('row');
   return isBarbell ? 'kg' : 'lb';
+}
+
+/** The unit a movement is logged in: its own setting, then "all", then the default. */
+export function resolveUnit(name, unitPrefs) {
+  return unitPrefs[name] ?? unitPrefs['*'] ?? getDefaultUnit(name);
 }
 
 /** "80 × 6 ↓ 60 × 8" — the drops that followed a set, for read-only display. */

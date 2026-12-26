@@ -1,7 +1,10 @@
 import { useState, useRef, useMemo, Fragment } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getExercisesForDay } from '../../data/exercises';
-import { MOVEMENTS } from '../../data/movements';
+import { buildMovementMap } from '../../lib/movementLookup';
+import { confirmReplaceDraft } from '../../lib/draft';
+import { parseExercise, formatExercise, splitPrescription, setCount as parseSetCount } from '../../lib/prescription';
+import InsightsPanel from '../../components/InsightsPanel/InsightsPanel';
 import WorkoutOverlay from '../../components/WorkoutOverlay/WorkoutOverlay';
 import ProgressChart from '../../components/ProgressChart/ProgressChart';
 import BodyWeightChart from '../../components/BodyWeightChart/BodyWeightChart';
@@ -11,28 +14,46 @@ import styles from './History.module.css';
 
 const CAT_ORDER = ['Chest', 'Back', 'Legs', 'Shoulders', 'Arms', 'Core'];
 
-function parseExercise(str) {
-  const parts = str.split(' — ');
-  return { name: parts[0], prescription: parts[1] || '' };
-}
-
-function parseSetCount(prescription) {
-  const match = prescription.match(/^(\d+)/);
-  return match ? parseInt(match[1], 10) : 3;
-}
-
+/** Same exercises and rep targets, with as many sets as were actually laid out. */
 function entryToExerciseStrings(entry) {
-  if (entry.exercises?.length > 0) {
-    return entry.exercises.map(ex => `${ex.name} — ${ex.sets.length}×`);
-  }
-  return null;
+  if (!entry.exercises?.length) return null;
+  return entry.exercises.map(ex => {
+    const split = splitPrescription(ex.prescription);
+    const n = ex.sets.length || split?.sets || 3;
+    return formatExercise(ex.name, split || !ex.prescription ? `${n}×${split?.target ?? ''}` : ex.prescription);
+  });
 }
+
+/** Imported rows we can actually show, with every field the app relies on. */
+function readBackup(parsed) {
+  return (Array.isArray(parsed) ? parsed : [])
+    .filter(e => /^\d{4}-\d{2}-\d{2}$/.test(e?.date) && typeof e.name === 'string' && e.name)
+    .map(e => ({
+      id: e.id,
+      date: e.date,
+      name: e.name,
+      dayName: e.dayName || e.name,
+      duration: Number(e.duration) || 0,
+      volume: Number(e.volume) || 0,
+      sets: Number(e.sets) || 0,
+      notes: typeof e.notes === 'string' ? e.notes : '',
+      exercises: (Array.isArray(e.exercises) ? e.exercises : [])
+        .filter(x => typeof x?.name === 'string')
+        .map(x => ({ ...x, sets: Array.isArray(x.sets) ? x.sets.filter(Boolean) : [] })),
+    }));
+}
+
+const sameWorkoutKey = e => [e.date, e.name, e.duration, e.volume, e.sets].join('|');
 
 export default function History() {
-  const { history, importHistory, bodyWeightLog, addBodyWeightEntry, globalUnit, customMovements,
+  const { history, importHistory, bodyWeightLog, addBodyWeightEntry, deleteBodyWeightEntry, globalUnit, customMovements,
           updateHistoryEntry, deleteHistoryEntry } = useApp();
   const [activeTab, setActiveTab]       = useState('history');
-  const [detail, setDetail]             = useState(null);
+  const [openEntry, setDetail]          = useState(null);
+  // Always the live row: it changes underneath when a sync completes, taking
+  // the server's id in place of the local one.
+  const detail = openEntry && (history.find(h =>
+    h.id === openEntry.id || (openEntry.clientId && h.clientId === openEntry.clientId)) ?? null);
   // A working copy of the entry being corrected; null when not editing.
   const [editing, setEditing]           = useState(null);
   const [overlay, setOverlay]           = useState(null);
@@ -55,17 +76,14 @@ export default function History() {
 
   // Custom movements are real movements — group their records by the category
   // the user gave them rather than dumping them all in "Other".
-  const movCatMap = useMemo(
-    () => new Map([...MOVEMENTS, ...customMovements].map(m => [m.name.toLowerCase(), m.category])),
-    [customMovements]
-  );
+  const movMap = useMemo(() => buildMovementMap(customMovements), [customMovements]);
 
   // All-time records grouped by muscle category, ranked by estimated 1RM
   const groupedRecords = useMemo(() => {
     const recs = buildRecords(history);
     const grouped = {};
     for (const [name, rec] of Object.entries(recs)) {
-      const cat = movCatMap.get(name.toLowerCase()) || 'Other';
+      const cat = movMap.get(name.toLowerCase())?.category || 'Other';
       if (!grouped[cat]) grouped[cat] = [];
       grouped[cat].push({ name, ...rec });
     }
@@ -73,7 +91,7 @@ export default function History() {
       grouped[cat].sort((a, b) => b.e1rm - a.e1rm);
     }
     return grouped;
-  }, [history, movCatMap]);
+  }, [history, movMap]);
 
   const filteredExNames = useMemo(() => {
     const q = exSearch.trim().toLowerCase();
@@ -97,14 +115,14 @@ export default function History() {
     e.target.value = '';
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
-      const entries = Array.isArray(parsed) ? parsed : [];
-      if (entries.length === 0) { setImportStatus({ error: 'No entries found in file' }); return; }
-      const existing = new Set(history.map(h => `${h.date}|${h.name}`));
-      const newEntries = entries.filter(e => !existing.has(`${e.date}|${e.name}`));
-      if (newEntries.length === 0) { setImportStatus({ count: 0 }); return; }
-      const count = await importHistory(newEntries);
-      setImportStatus({ count });
+      const entries = readBackup(JSON.parse(text));
+      // By id first, so a workout corrected since the backup isn't added again;
+      // then by content, for a backup taken from another account.
+      const ids  = new Set(history.map(h => h.id));
+      const seen = new Set(history.map(sameWorkoutKey));
+      const fresh = entries.filter(e => !ids.has(e.id) && !seen.has(sameWorkoutKey(e)));
+      if (entries.length === 0) setImportStatus({ error: 'No workouts found in that file' });
+      else setImportStatus({ count: fresh.length ? importHistory(fresh) : 0 });
     } catch {
       setImportStatus({ error: 'Invalid backup file' });
     }
@@ -185,18 +203,18 @@ export default function History() {
       })),
     });
     updateHistoryEntry(next.id, next);
-    setDetail(next);
     setEditing(null);
   }
 
   function removeEntry() {
     if (!window.confirm('Delete this workout permanently?')) return;
-    deleteHistoryEntry(detail.id);
+    deleteHistoryEntry(detail);
     setEditing(null);
     setDetail(null);
   }
 
   function startRedo(entry) {
+    if (!confirmReplaceDraft()) return;
     const exercises = entryToExerciseStrings(entry);
     setOverlay({ name: entry.name, dayName: entry.dayName || entry.name, exercises });
   }
@@ -207,8 +225,8 @@ export default function History() {
     const planExercises   = hasExerciseData
       ? null
       : getExercisesForDay(detail.dayName || detail.name);
-    // Editing an entry the server hasn't acknowledged would send a PUT for an
-    // id it doesn't know yet, which the outbox would drop as a permanent 4xx.
+    // The server doesn't know this entry's id yet, so there is nothing for an
+    // edit to be applied to.
     const awaitingSync = !!detail.pending;
     const shown = editing ?? detail;
 
@@ -225,7 +243,7 @@ export default function History() {
               <div className={styles.chipLabel}>Duration</div>
             </div>
             <div className={styles.chip}>
-              <div className={styles.chipValue}>{formatVolume(shown.volume)}</div>
+              <div className={styles.chipValue}>{formatVolume(shown.volume, globalUnit)}</div>
               <div className={styles.chipLabel}>Volume</div>
             </div>
             <div className={styles.chip}>
@@ -234,23 +252,26 @@ export default function History() {
             </div>
           </div>
 
-          {hasExerciseData && (
-            <div className={styles.editRow}>
-              {awaitingSync ? (
-                <span className={styles.editHint}>Still syncing — editable once saved to the server.</span>
-              ) : editing ? (
-                <>
-                  <button className={styles.editCancelBtn} onClick={() => setEditing(null)}>Cancel</button>
-                  <button className={styles.editSaveBtn} onClick={saveEdit}>Save changes</button>
-                </>
-              ) : (
-                <>
-                  <button className={styles.editBtn} onClick={startEdit}>✎ Edit sets</button>
-                  <button className={styles.deleteEntryBtn} onClick={removeEntry}>Delete</button>
-                </>
-              )}
-            </div>
-          )}
+          <div className={styles.editRow}>
+            {detail.syncFailed ? (
+              <>
+                <span className={styles.editHint}>Not saved to your account yet — tap Retry above.</span>
+                <button className={styles.deleteEntryBtn} onClick={removeEntry}>Delete</button>
+              </>
+            ) : awaitingSync ? (
+              <span className={styles.editHint}>Still syncing — editable once saved to the server.</span>
+            ) : editing ? (
+              <>
+                <button className={styles.editCancelBtn} onClick={() => setEditing(null)}>Cancel</button>
+                <button className={styles.editSaveBtn} onClick={saveEdit}>Save changes</button>
+              </>
+            ) : (
+              <>
+                {hasExerciseData && <button className={styles.editBtn} onClick={startEdit}>✎ Edit sets</button>}
+                <button className={styles.deleteEntryBtn} onClick={removeEntry}>Delete</button>
+              </>
+            )}
+          </div>
 
           {detail.notes?.trim() && (
             <div className={styles.detailNotes}>
@@ -428,7 +449,7 @@ export default function History() {
             <div className={styles.statLabel}>Workouts</div>
           </div>
           <div className={styles.statChip}>
-            <div className={styles.statValue}>{formatVolume(totalVolume)}</div>
+            <div className={styles.statValue}>{formatVolume(totalVolume, globalUnit)}</div>
             <div className={styles.statLabel}>Total volume</div>
           </div>
           <div className={styles.statChip}>
@@ -468,7 +489,7 @@ export default function History() {
                   </div>
                   <div className={styles.cardMeta}>
                     <span className={styles.metaItem}>{formatDuration(entry.duration)}</span>
-                    <span className={styles.metaItem}>{formatVolume(entry.volume)}</span>
+                    <span className={styles.metaItem}>{formatVolume(entry.volume, globalUnit)}</span>
                     <span className={styles.metaItem}>{entry.sets} sets</span>
                   </div>
                   {entry.notes?.trim() && (
@@ -521,11 +542,11 @@ export default function History() {
 
                 {selectedEx ? (
                   <>
-                    <div className={styles.chartTitle}>{selectedEx} — Best weight per session (lb)</div>
+                    <div className={styles.chartTitle}>{selectedEx} — estimated 1RM</div>
                     <ProgressChart exerciseName={selectedEx} history={history} />
                   </>
                 ) : (
-                  <div className={styles.chartPlaceholder}>Select an exercise to view progress</div>
+                  <InsightsPanel history={history} unit={globalUnit} onSelect={name => { setSelectedEx(name); setExDropOpen(false); }} />
                 )}
               </>
             )}
@@ -558,7 +579,7 @@ export default function History() {
                         )}
                         {rec.rawWeight > 0 && (
                           <span className={styles.recordSecondary}>
-                            🏆 {rec.rawWeight} {rec.unit} heaviest
+                            🏆 {rec.rawWeight} {rec.rawUnit} heaviest
                           </span>
                         )}
                       </div>
@@ -591,9 +612,8 @@ export default function History() {
               />
               <button
                 className={styles.bwLogBtn}
-                disabled={!bwInput.trim()}
+                disabled={!bwDate || !(parseFloat(bwInput) > 0)}
                 onClick={() => {
-                  if (!bwInput.trim()) return;
                   addBodyWeightEntry({ date: bwDate, weight: parseFloat(bwInput), unit: globalUnit });
                   setBwInput('');
                 }}
@@ -612,6 +632,11 @@ export default function History() {
                     <div key={e.date} className={styles.bwEntry}>
                       <span className={styles.bwEntryDate}>{formatDate(e.date)}</span>
                       <span className={styles.bwEntryWeight}>{e.weight} {e.unit}</span>
+                      <button
+                        className={styles.bwEntryDelete}
+                        aria-label={`Delete weight for ${formatDate(e.date)}`}
+                        onClick={() => { if (window.confirm('Delete this body weight entry?')) deleteBodyWeightEntry(e.date); }}
+                      >✕</button>
                     </div>
                   ))}
                 </div>

@@ -102,3 +102,7 @@
     display: none;
   }
 }
+
+.generate:disabled {
+  opacity: 0.45;
+}

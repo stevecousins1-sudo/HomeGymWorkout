@@ -16,23 +16,12 @@ router.get('/', async (req, res) => {
   }
 });
 
+// Creates the row on first sign-in. Never touches one that already exists: a
+// second device or tab racing through first load must not reset real settings.
 router.post('/', async (req, res) => {
-  const { active_plan, unit_prefs, global_unit, rest_prefs, custom_movements, templates, custom_plans } = req.body;
   try {
-    const result = await pool.query(
-      `INSERT INTO user_settings (user_id, active_plan, unit_prefs, global_unit, rest_prefs, custom_movements, templates, custom_plans)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (user_id) DO UPDATE SET
-         active_plan = EXCLUDED.active_plan,
-         unit_prefs = EXCLUDED.unit_prefs,
-         global_unit = EXCLUDED.global_unit,
-         rest_prefs = EXCLUDED.rest_prefs,
-         custom_movements = EXCLUDED.custom_movements,
-         templates = EXCLUDED.templates,
-         custom_plans = EXCLUDED.custom_plans
-       RETURNING *`,
-      [req.user.id, JSON.stringify(active_plan ?? null), JSON.stringify(unit_prefs || {}), global_unit || 'lb', JSON.stringify(rest_prefs || {}), JSON.stringify(custom_movements || []), JSON.stringify(templates || []), JSON.stringify(custom_plans || [])]
-    );
+    await pool.query('INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', [req.user.id]);
+    const result = await pool.query('SELECT * FROM user_settings WHERE user_id = $1', [req.user.id]);
     res.status(201).json(result.rows[0]);
   } catch (err) {
     console.error(err);
@@ -55,6 +44,8 @@ router.patch('/', async (req, res) => {
   if (updates.length === 0) return res.status(400).json({ error: 'Nothing to update' });
   values.push(req.user.id);
   try {
+    // The row may not exist yet if creating it on first sign-in failed.
+    await pool.query('INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', [req.user.id]);
     const result = await pool.query(
       `UPDATE user_settings SET ${updates.join(', ')} WHERE user_id = $${i} RETURNING *`,
       values
