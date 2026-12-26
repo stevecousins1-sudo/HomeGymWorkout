@@ -38,11 +38,18 @@ export function buildMovementMap(customMovements = []) {
 
 const LOADED = /barbell|dumbbell|cable|machine|kettlebell|ez bar|belt/i;
 
+// Listed with dumbbells or a machine, but just as often done with neither.
+const WEIGHT_OPTIONAL = new Set([
+  'walking lunge', 'reverse lunge', 'lateral lunge', 'curtsy lunge', 'bulgarian split squat',
+  'step-up', 'calf raise', 'db calf raise', 'back extension',
+]);
+
 /**
  * Whether a set only makes sense with a weight on it. Anything done with your
  * own body, and anything we know nothing about, can be ticked off without one.
  */
 export function needsWeight(movement) {
   if (!movement || movement.equipment.includes('Bodyweight')) return false;
+  if (!movement.custom && WEIGHT_OPTIONAL.has(movement.name.toLowerCase())) return false;
   return LOADED.test(movement.equipment);
 }

@@ -4,15 +4,24 @@
 
 const SEP = ' — ';
 
+// A superset letter rides along at the end: "DB row — 3×10 · superset A".
+const SUPERSET = /\s*· superset (\w+)$/;
+
 export function parseExercise(str) {
   const i = str.indexOf(SEP);
-  return i < 0
-    ? { name: str.trim(), prescription: '' }
-    : { name: str.slice(0, i).trim(), prescription: str.slice(i + SEP.length).trim() };
+  if (i < 0) return { name: str.trim(), prescription: '' };
+  const rest = str.slice(i + SEP.length);
+  const superset = rest.match(SUPERSET)?.[1];
+  return {
+    name: str.slice(0, i).trim(),
+    prescription: rest.replace(SUPERSET, '').trim(),
+    ...(superset && { superset }),
+  };
 }
 
-export function formatExercise(name, prescription) {
-  return prescription ? `${name}${SEP}${prescription}` : name;
+export function formatExercise(name, prescription, superset) {
+  const tail = [prescription, superset && `· superset ${superset}`].filter(Boolean).join(' ');
+  return tail ? `${name}${SEP}${tail}` : name;
 }
 
 /** "4×8-10" → { sets: 4, target: '8-10' }; null when it isn't sets × something. */

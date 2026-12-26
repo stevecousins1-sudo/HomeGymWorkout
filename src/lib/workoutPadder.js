@@ -18,7 +18,7 @@ function estimateMinutes(items) {
 
 /** Only sets × reps work can take extra sets; "AMRAP 12min" stays as written. */
 function buildStr(ex) {
-  return ex.reps == null ? ex.source : formatExercise(ex.name, `${ex.setCount}×${ex.reps}`);
+  return ex.reps == null ? ex.source : formatExercise(ex.name, `${ex.setCount}×${ex.reps}`, ex.superset);
 }
 
 /**
@@ -39,9 +39,9 @@ export function padToMinDuration(exerciseStrings, { targetMinutes = TARGET_MIN, 
   if (!exerciseStrings?.length) return exerciseStrings;
 
   const parsed = exerciseStrings.map(str => {
-    const { name, prescription } = parseExercise(str);
+    const { name, prescription, superset } = parseExercise(str);
     const split = splitPrescription(prescription || '3×10');
-    return { source: str, name, setCount: setCount(prescription), reps: split ? split.target || '10' : null };
+    return { source: str, name, superset, setCount: setCount(prescription), reps: split ? split.target || '10' : null };
   });
 
   let est = estimateMinutes(parsed);

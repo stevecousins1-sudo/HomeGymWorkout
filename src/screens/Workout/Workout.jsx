@@ -45,7 +45,7 @@ export default function Workout() {
     begin({
       name:      template.name,
       dayName:   template.name,
-      exercises: template.exercises.map(e => formatExercise(e.name, e.prescription)),
+      exercises: template.exercises.map(e => formatExercise(e.name, e.prescription, e.superset)),
     });
   }
 

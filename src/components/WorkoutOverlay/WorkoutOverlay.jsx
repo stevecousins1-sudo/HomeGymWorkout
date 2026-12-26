@@ -13,10 +13,11 @@ import { saveDraft, clearDraft } from '../../lib/draft';
 import { getProgression, ACTION_ICON } from '../../lib/progression';
 import { parseExercise, formatExercise, setCount, splitPrescription } from '../../lib/prescription';
 import { buildMovementMap, needsWeight } from '../../lib/movementLookup';
+import { groupOf, link, move, nextInRound, supersetLabel, tidy, unlink } from '../../lib/supersets';
 import { warmupSets as rampSets, topWeight } from '../../lib/warmup';
 import { buildRecords, e1rm, toLb, setVolumeLb, cleanDrops, lastPerformed, hasDoneSet } from '../../lib/strength';
 import { applyMachineSubs } from '../../data/machineSubs';
-import { formatTimer, formatDate, formatDrops, localISO, convertWeight, resolveUnit } from '../../utils';
+import { formatTimer, formatDate, formatDrops, formatLoad, localISO, convertWeight, resolveUnit } from '../../utils';
 import { getBuildLabel } from '../../lib/version';
 import styles from './WorkoutOverlay.module.css';
 
@@ -38,10 +39,10 @@ function makeSet() { return { weight: '', reps: '', done: false }; }
 
 function buildExercises(dayNameOrList) {
   const rawList = Array.isArray(dayNameOrList) ? dayNameOrList : getExercisesForDay(dayNameOrList);
-  return rawList.map(str => {
-    const { name, prescription } = parseExercise(str);
-    return { name, prescription, sets: buildSets(prescription), warmupSets: [] };
-  });
+  return tidy(rawList.map(str => {
+    const parsed = parseExercise(str);
+    return { ...parsed, sets: buildSets(parsed.prescription), warmupSets: [] };
+  }));
 }
 
 function getExerciseHistory(exName, history, limit = 4) {
@@ -90,6 +91,9 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   // starts a genuinely new countdown rather than inheriting the running one.
   const [restRunId, setRestRunId]                   = useState(0);
   const [swapIdx, setSwapIdx]                       = useState(null);
+  // Exercise whose superset is being edited, and the set due next in a round.
+  const [supersetIdx, setSupersetIdx]               = useState(null);
+  const [nextUp, setNextUp]                         = useState(null);
   const [historyOpen, setHistoryOpen]               = useState(new Set());
   const [flashSet, setFlashSet]                     = useState(null);
   const [warmupPrompt, setWarmupPrompt]             = useState(null);
@@ -253,9 +257,11 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     const ex  = exercises[exIdx];
     let set = ex.sets[setIdx];
     if (!set.done) {
-      // Ticking a blank set logs the numbers it's showing: same as last time.
+      // Ticking a blank set logs the numbers it's showing: same as last time,
+      // or the plan's target when that's a single figure ("8", "60s").
       const last = lastSet(ex, setIdx);
-      set = { ...set, weight: set.weight || last?.weight || '', reps: set.reps || last?.reps || '' };
+      const target = splitPrescription(ex.prescription)?.target.match(/^(\d+)s?$/)?.[1];
+      set = { ...set, weight: set.weight || last?.weight || '', reps: set.reps || last?.reps || target || '' };
     }
     if (!set.done && needsWeight(getMovement(ex.name)) && (!set.weight || !set.reps)) {
       const key = `${exIdx}-${setIdx}`;
@@ -273,16 +279,28 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       return next;
     });
 
+    setNextUp(null);
     if (set.done) return;   // un-ticking a set shouldn't start a rest
+
+    // Mid-round in a superset you go straight to the next exercise; the rest
+    // comes once everyone in it has done this set.
+    const next = nextInRound(exercises, exIdx, setIdx);
+    if (next !== null) {
+      setRestVisible(false);
+      setNextUp({ exIdx: next, setIdx });
+      swipeRefs.current[`${next}-${setIdx}`]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
 
     // Every completed set starts a fresh rest, at whatever this exercise is set
     // to. Bumping the run id remounts the timer, so finishing a set while one is
     // already counting cancels it and starts over — including when the two
     // exercises share the same rest length, where the duration prop alone would
     // not have changed and the old countdown would have carried on.
-    setActiveRestDuration(restDurations[ex.name] ?? REST_DEFAULT);
-    setRestVisible(true);
-    setRestRunId(n => n + 1);
+    if (next === null) {
+      setActiveRestDuration(restDurations[ex.name] ?? REST_DEFAULT);
+      setRestVisible(true);
+      setRestRunId(n => n + 1);
+    }
 
     // PR check — measured on estimated 1RM so a heavy triple can outrank a
     // light set of twelve, with heaviest-ever weight tracked alongside it.
@@ -397,8 +415,9 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     const ex = exercises[exIdx];
     if (hasDoneSet(ex) && !window.confirm(`Remove ${ex.name} and the sets you've logged for it?`)) return;
     setWarmupPrompt(null);
+    setNextUp(null);
     if (lockedSwipe) resetSwipe(lockedSwipe);
-    setExercises(prev => prev.filter((_, i) => i !== exIdx));
+    setExercises(prev => tidy(prev.filter((_, i) => i !== exIdx)));
   }
 
   // `unit` is passed explicitly when the movement was just created — the unit
@@ -534,7 +553,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     if (swapIdx === null) return;
     const old = exercises[swapIdx];
     setExercises(prev => prev.map((ex, i) =>
-      i !== swapIdx ? ex : { name: newMov.name, prescription: old.prescription, sets: old.sets.map(() => makeSet()), warmupSets: [] }
+      i !== swapIdx ? ex : { name: newMov.name, prescription: old.prescription, ...(old.superset && { superset: old.superset }), sets: old.sets.map(() => makeSet()), warmupSets: [] }
     ));
     // Keep the unit if the movement is already on another card.
     setUnits(prev => ({ ...prev, [newMov.name]: prev[newMov.name] ?? resolveUnit(newMov.name, unitPrefs) }));
@@ -565,6 +584,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     }
     const exerciseData = exercises.map(ex => ({
       name: ex.name, unit: units[ex.name], prescription: ex.prescription,
+      ...(ex.superset && { superset: ex.superset }),
       // RPE is what lets the next session autoregulate — it has to survive the save.
       sets: ex.sets.map(s => {
         const drops = cleanDrops(s.drops);
@@ -579,7 +599,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       exercises: exerciseData,
     });
     if (onComplete) {
-      const exerciseStrings = exercises.map(ex => formatExercise(ex.name, ex.prescription));
+      const exerciseStrings = exercises.map(ex => formatExercise(ex.name, ex.prescription, ex.superset));
       onComplete(exerciseStrings, dayName || workoutName);
     }
     endSession();
@@ -630,12 +650,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     // the item is pulled out from above it.
     const to = gap > from ? gap - 1 : gap;
     if (to !== from) {
-      setExercises(prev => {
-        const next = [...prev];
-        const [item] = next.splice(from, 1);
-        next.splice(to, 0, item);
-        return next;
-      });
+      setExercises(prev => move(prev, from, to));
+      setNextUp(null);
     }
     setLiftedIdx(null);
     setWarmupPrompt(null);
@@ -702,12 +718,9 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
 
       const to = dl > from ? dl - 1 : dl;
       if (from !== to) {
-        setExercises(prev => {
-          const next = [...prev];
-          const [item] = next.splice(from, 1);
-          next.splice(to, 0, item);
-          return next;
-        });
+        setExercises(prev => move(prev, from, to));
+        setNextUp(null);
+        setWarmupPrompt(null);
       }
       setReexpanding(true);
       setTimeout(() => setReexpanding(false), 220);
@@ -717,6 +730,16 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     window.addEventListener('touchmove', onMove, { passive: false });
     window.addEventListener('mouseup', onEnd);
     window.addEventListener('touchend', onEnd);
+  }
+
+  // ── Supersets ────────────────────────────────────────────────────────────────
+  function toggleSuperset(other) {
+    const inGroup = groupOf(exercises, supersetIdx).includes(other);
+    const next = (inGroup ? unlink : link)(exercises, supersetIdx, other);
+    setExercises(next.exercises);
+    setSupersetIdx(next.anchor);
+    setNextUp(null);
+    setWarmupPrompt(null);
   }
 
   // ── Create & add custom exercise ─────────────────────────────────────────────
@@ -737,6 +760,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     const last     = !isWarmup ? lastSet(ex, setIdx) : null;
     const lastW    = last?.weight || null;
     // Nothing logged before? Show what the plan asks for ("8-10", "60s").
+    const bodyweight = !needsWeight(getMovement(ex.name));
+    const isNext   = !isWarmup && nextUp?.exIdx === exIdx && nextUp.setIdx === setIdx;
     const target   = !isWarmup ? splitPrescription(ex.prescription)?.target : null;
 
     const drops        = isWarmup ? [] : set.drops ?? [];
@@ -764,6 +789,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
               set.done ? styles.done    : '',
               isWarmup ? styles.warmupRow : '',
               isFlash  ? styles.flashRow  : '',
+              isNext   ? styles.nextRow   : '',
             ].filter(Boolean).join(' ')}
             onTouchStart={e => swipeStart(e, key)}
             onTouchMove={swipeMove}
@@ -772,14 +798,15 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
           >
             <div className={styles.setLabelCol}>
               <span className={`${styles.setLabel}${isWarmup ? ' ' + styles.warmupLabel : ''}`}>{label}</span>
-              {!isWarmup && lastW && last?.reps && (
-                <span className={styles.lastHint}>{lastW} {unit} × {last.reps}</span>
+              {!isWarmup && (lastW || bodyweight) && last?.reps && (
+                <span className={styles.lastHint}>{lastW ? `${lastW} ${unit}` : 'BW'} × {last.reps}</span>
               )}
             </div>
             <input
               className={styles.weightInput}
               type="number" inputMode="decimal"
-              placeholder={lastW || '—'}
+              aria-label={`${label} weight${bodyweight ? ' (optional)' : ''}`}
+              placeholder={lastW || (bodyweight ? 'BW' : '—')}
               value={set.weight}
               onChange={e => onUpdate(exIdx, setIdx, 'weight', e.target.value)}
             />
@@ -921,6 +948,14 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
         />
       )}
 
+      {nextUp && (
+        <div className={styles.moveBar}>
+          <span className={styles.moveBarText}>
+            Superset — next: <strong>{exercises[nextUp.exIdx]?.name}</strong>, set {nextUp.setIdx + 1}
+          </span>
+        </div>
+      )}
+
       <div className={styles.scrollArea}>
         {exercises.map((ex, exIdx) => {
           const unit         = units[ex.name];
@@ -934,6 +969,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
           const maxWeight    = ex.sets.reduce((m, s) => Math.max(m, parseFloat(s.weight) || 0), 0);
           const plates       = isBarbell(ex.name) && maxWeight > 0 ? calcPlates(maxWeight, unit) : null;
 
+          const ssLabel    = supersetLabel(exercises, exIdx);
+          const linkedNext = ssLabel && groupOf(exercises, exIdx).at(-1) !== exIdx;
           const isDragging = dragIdx === exIdx;
           const isLifted   = liftedIdx === exIdx;
           const collapsedMode = dragIdx !== null || liftedIdx !== null;
@@ -956,6 +993,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                   styles.exerciseCard,
                   isDragging ? styles.draggingCard : '',
                   isLifted ? styles.liftedCard : '',
+                  ssLabel ? styles.supersetCard : '',
+                  linkedNext ? styles.supersetLinked : '',
                 ].filter(Boolean).join(' ')}
               >
               <div className={[styles.exerciseHeader, collapsedMode ? styles.exerciseHeaderCollapsed : ''].filter(Boolean).join(' ')}>
@@ -969,6 +1008,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                     ☰
                   </button>
                   <div className={styles.exerciseTitleInfo}>
+                    {ssLabel && <span className={styles.supersetTag}>{ssLabel}</span>}
                     <div className={styles.exerciseName}>{ex.name}</div>
                     {!collapsedMode && ex.prescription && <div className={styles.exercisePrescription}>{ex.prescription}</div>}
                     {!collapsedMode && (() => {
@@ -1019,6 +1059,13 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                           className={`${styles.actionBtn}${showHistory ? ' ' + styles.actionBtnActive : ''}`}
                           onClick={() => toggleHistoryPanel(ex.name)}
                         >📈</button>
+                        {exercises.length > 1 && (
+                          <button
+                            className={`${styles.actionBtn}${ssLabel ? ' ' + styles.actionBtnActive : ''}`}
+                            aria-label={`Superset ${ex.name}`}
+                            onClick={() => setSupersetIdx(exIdx)}
+                          >🔗</button>
+                        )}
                         <button className={styles.actionBtn} onClick={() => { setSwapSearch(''); setSwapIdx(exIdx); }}>Swap ↕</button>
                       </div>
                     </div>
@@ -1056,7 +1103,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                                       <div key={di} className={styles.historySetRow}>
                                         <span className={styles.historySetNum}>Set {di + 1}</span>
                                         <span className={styles.historySetData}>
-                                          {s.weight || '—'} {sUnit} × {s.reps || '—'} reps
+                                          {formatLoad(s, sUnit)} × {s.reps || '—'} reps
                                           {s.drops?.length > 0 && (
                                             <span className={styles.historyDrops}> ↓ {formatDrops(s.drops)}</span>
                                           )}
@@ -1131,6 +1178,37 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
           onBack={() => setShowSummary(false)}
           onDiscard={handleDiscard}
         />
+      )}
+
+      {/* Superset sheet */}
+      {supersetIdx !== null && (
+        <>
+          <div className={styles.swapBackdrop} onClick={() => setSupersetIdx(null)} />
+          <div className={styles.swapSheet}>
+            <div className={styles.swapHeader}>
+              <span className={styles.swapTitle}>Superset {exercises[supersetIdx].name}</span>
+              <button className={styles.supersetDone} onClick={() => setSupersetIdx(null)}>Done</button>
+            </div>
+            <div className={styles.supersetHint}>
+              Tap what to alternate it with. You'll rest once per round, not after every set.
+            </div>
+            <div className={styles.swapList}>
+              {exercises.map((ex, i) => i !== supersetIdx && (
+                <button
+                  key={i}
+                  className={styles.swapOption}
+                  aria-pressed={groupOf(exercises, supersetIdx).includes(i)}
+                  onClick={() => toggleSuperset(i)}
+                >
+                  <span className={styles.swapOptName}>{ex.name}</span>
+                  <span className={groupOf(exercises, supersetIdx).includes(i) ? styles.supersetOn : styles.swapOptMeta}>
+                    {groupOf(exercises, supersetIdx).includes(i) ? '✓ In superset' : supersetLabel(exercises, i) ?? '+ Add'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
       )}
 
       {/* Swap sheet */}

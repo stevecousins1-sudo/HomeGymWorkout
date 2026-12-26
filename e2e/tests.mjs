@@ -174,9 +174,9 @@ export default {
   },
 
   'exercises done without weight can be ticked': async ({ page, API, WEB }) => {
-    const acc = await account(API, { settings: { templates: template(['Pull-up'], ['Core'], ['Dips']) } });
+    const acc = await account(API, { settings: { templates: template(['Pull-up'], ['Core'], ['Dips'], ['Walking lunge']) } });
     await startTemplate(page, WEB, acc);
-    for (const n of ['Pull-up', 'Core', 'Dips']) {
+    for (const n of ['Pull-up', 'Core', 'Dips', 'Walking lunge']) {
       await reps(card(page, n)).first().fill('10');
       await ticks(card(page, n)).first().click();
       assert.equal(await card(page, n).locator('[class*="rpeBar"]').count(), 1, `${n} was not ticked`);
@@ -470,5 +470,60 @@ export default {
       const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(over <= 0, `${p} is ${over}px too wide`);
     }
+  },
+
+  'a superset alternates exercises and rests once per round': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Push-up', '2×10'], ['Plank', '2×60s'], ['Pull-up', '2×8']) } });
+    await startTemplate(page, WEB, acc);
+    await page.getByLabel('Superset Push-up').click();
+    await page.locator('[class*="swapOption"]', { hasText: 'Pull-up' }).click();
+    await page.getByText('✓ In superset').waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/ss-sheet.png' });
+    await page.getByText('Done', { exact: true }).click();
+    assert.deepEqual(await names(page), ['Push-up', 'Pull-up', 'Plank']);
+    const rest = page.locator('[class*="countdown"]');
+    await reps(card(page, 'Push-up')).first().fill('10');
+    await ticks(card(page, 'Push-up')).first().click();
+    await page.getByText(/next: Pull-up, set 1/).waitFor();
+    assert.equal(await rest.count(), 0, 'rested mid-round');
+    await page.waitForTimeout(500);
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/ss-round.png' });
+    await ticks(card(page, 'Pull-up')).first().click();
+    await rest.waitFor();
+    assert.equal(await page.getByText(/next:/).count(), 0);
+    await save(page);
+    const [h] = await synced(acc);
+    assert.deepEqual(h.exercises.map(e => e.superset ?? null), ['A', 'A', null]);
+    await page.locator('[class*="cardName"]').first().click();
+    await page.getByText('A2', { exact: true }).waitFor();
+    await page.getByText('BW × 8 reps').waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/ss-history.png' });
+    await page.getByText('Redo this workout').click();
+    await card(page, 'Pull-up').getByText('A2', { exact: true }).waitFor();
+  },
+
+  'a superset in a saved template and a custom plan comes back': async ({ page, API, WEB }) => {
+    const plan = planToday('Day 1', [], { isCustom: true, exerciseTemplates: { 'Day 1': ['Push-up — 3×10', 'Pull-up — 3×8', 'Plank — 3×60s'] } });
+    const acc = await account(API, { settings: { active_plan: plan } });
+    await signIn(page, WEB, acc);
+    await page.getByText('Start workout').click();
+    await page.getByLabel('Superset Pull-up').click();
+    await page.locator('[class*="swapOption"]', { hasText: 'Push-up' }).first().click();
+    await page.getByText('Done', { exact: true }).click();
+    await reps(card(page, 'Pull-up')).first().fill('8');
+    await ticks(card(page, 'Pull-up')).first().click();
+    await page.getByText('Finish', { exact: true }).click();
+    await page.getByText('Save as template').click();
+    await page.getByText('Save', { exact: true }).click();
+    await page.getByText('Save & Close').click();
+    await poll(async () => {
+      const s = await acc.api('/api/settings');
+      assert.equal(s.templates[0].exercises.filter(e => e.superset === 'A').length, 2);
+      assert.equal(s.active_plan.exerciseTemplates['Day 1'].filter(e => /superset A/.test(e)).length, 2);
+    });
+    await page.locator('nav').getByText('Workout', { exact: true }).click();
+    await page.getByText(/My Templates/).click();
+    await page.locator('[class*="templateStartBtn"]').click();
+    await page.getByText('A2', { exact: true }).waitFor();
   },
 };

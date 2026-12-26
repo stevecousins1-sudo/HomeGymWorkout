@@ -5,6 +5,8 @@ import WorkoutOverlay from '../../components/WorkoutOverlay/WorkoutOverlay';
 import MachinePrompt from '../../components/MachinePrompt/MachinePrompt';
 import RecoverySheet from '../../components/RecoverySheet/RecoverySheet';
 import { getExercisesForDay } from '../../data/exercises';
+import { parseExercise, formatExercise } from '../../lib/prescription';
+import { supersetLabel } from '../../lib/supersets';
 import { buildMovementMap } from '../../lib/movementLookup';
 import { weekStreak, weeklyTotals } from '../../lib/insights';
 import { formatDate, getGreeting, todayISO, localISO } from '../../utils';
@@ -116,7 +118,7 @@ export default function Today() {
     setOverlay({
       name: resumable.workoutName,
       dayName: resumable.dayName,
-      exercises: resumable.exercises.map(ex => `${ex.name} — ${ex.prescription}`),
+      exercises: resumable.exercises.map(ex => formatExercise(ex.name, ex.prescription, ex.superset)),
       isPlanWorkout: resumable.isPlanWorkout,
       scheduleDate: resumable.scheduleDate,
       draft: resumable,
@@ -276,7 +278,7 @@ export default function Today() {
               <div className={styles.cardMeta}>{exercises.length} exercises · Week {todayEntry.week}</div>
               <ul className={styles.exerciseList}>
                 {preview.map((ex, i) => (
-                  <li key={i} className={styles.exerciseItem}>{ex.split(' — ')[0]}</li>
+                  <li key={i} className={styles.exerciseItem}>{parseExercise(ex).name}</li>
                 ))}
                 {more > 0 && <li className={styles.more}>+{more} more</li>}
               </ul>
@@ -385,8 +387,14 @@ export default function Today() {
                   {previewEntry.done && <div className={styles.previewStatus + ' ' + styles.previewStatusDone}>Completed</div>}
                   {previewEntry.skipped && <div className={styles.previewStatus + ' ' + styles.previewStatusSkipped}>Skipped</div>}
                   <ul className={styles.previewExList}>
-                    {exercises.map((ex, i) => (
-                      <li key={i} className={styles.previewEx}>{ex.split(' — ')[0]}<span className={styles.previewPrescription}>{ex.split(' — ')[1] || ''}</span></li>
+                    {exercises.map(parseExercise).map((ex, i, all) => (
+                      <li key={i} className={styles.previewEx}>
+                        <span>
+                          {supersetLabel(all, i) && <span className={styles.supersetTag}>{supersetLabel(all, i)}</span>}
+                          {ex.name}
+                        </span>
+                        <span className={styles.previewPrescription}>{ex.prescription}</span>
+                      </li>
                     ))}
                   </ul>
                   {canStart && (

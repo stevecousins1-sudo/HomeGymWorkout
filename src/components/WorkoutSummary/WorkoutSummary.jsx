@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { formatTimer, formatVolume } from '../../utils';
 import { e1rm, toLb, fromLb, setVolumeLb } from '../../lib/strength';
+import { supersetLabel } from '../../lib/supersets';
 import styles from './WorkoutSummary.module.css';
 
 function buildShareText(workoutName, elapsed, exercises, units, totalVolume, prsHit, volumeUnit) {
@@ -82,6 +83,7 @@ export default function WorkoutSummary({
       name: templateName.trim(),
       exercises: exercises.map(ex => ({
         name: ex.name,
+        ...(ex.superset && { superset: ex.superset }),
         prescription: ex.prescription || `${ex.sets.length}×10`,
       })),
     });
@@ -140,7 +142,10 @@ export default function WorkoutSummary({
             const dropSets = doneSets.filter(s => s.drops?.length > 0).length;
             return (
               <div key={i} className={styles.exRow}>
-                <div className={styles.exName}>{ex.name}</div>
+                <div className={styles.exName}>
+                  {supersetLabel(exercises, i) && <span className={styles.supersetTag}>{supersetLabel(exercises, i)}</span>}
+                  {ex.name}
+                </div>
                 <div className={styles.exMeta}>
                   {doneSets.length} set{doneSets.length === 1 ? '' : 's'}{maxW > 0 ? ` · ${maxW} ${unit} max` : ''}
                   {dropSets > 0 ? ` · ${dropSets} with drops` : ''}

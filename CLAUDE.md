@@ -148,6 +148,13 @@ templates, unit and rest preferences — hangs off `useApp()`.
   drops, and in a ticked set's RPE bar — the set row has no spare width at 375px
   (a long last-session hint leaves ~5px), and a button per set made a long
   exercise a column of identical pills.
+- **Supersets** are neighbouring exercises sharing a letter in `ex.superset`.
+  Change the exercise list only through `lib/supersets.js` (`link`, `unlink`,
+  `move`, or `tidy` after any other edit) or labels go stale. In string form the
+  letter is a suffix (`"DB row — 3×10 · superset A"`), so parse and build those
+  strings with `parseExercise`/`formatExercise`, never by splitting on the dash.
+- **Bodyweight**: `needsWeight()` decides whether a set can be ticked without a
+  weight; such sets display as "BW" through `formatLoad()`.
 - **In-progress workouts** are snapshotted to localStorage (`src/lib/draft.js`)
   because iOS evicts backgrounded PWAs without warning.
 - **Timers** must count off a wall-clock deadline, never by decrementing on an

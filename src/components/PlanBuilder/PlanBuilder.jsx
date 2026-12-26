@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { GOALS, MUSCLE_GROUPS, buildCustomPlan } from '../../data/planBuilder';
 import { generateSchedule, todayISO } from '../../utils';
+import { parseExercise } from '../../lib/prescription';
 import styles from './PlanBuilder.module.css';
 
 const DAYS_OPTIONS = [2, 3, 4, 5, 6];
@@ -226,7 +227,7 @@ export default function PlanBuilder({ onClose }) {
                 <div key={dayName} className={styles.templateDay}>
                   <div className={styles.templateDayName}>{dayName}</div>
                   {exercises.map((ex, i) => (
-                    <div key={i} className={styles.templateEx}>{ex.split(' — ')[0]}</div>
+                    <div key={i} className={styles.templateEx}>{parseExercise(ex).name}</div>
                   ))}
                 </div>
               ))}

@@ -147,6 +147,11 @@ export function resolveUnit(name, unitPrefs) {
   return unitPrefs[name] ?? unitPrefs['*'] ?? getDefaultUnit(name);
 }
 
+/** "80 kg", or "BW" for a set done with nothing added. */
+export function formatLoad(set, unit) {
+  return set.weight ? `${set.weight} ${unit}` : set.done ? 'BW' : `— ${unit}`;
+}
+
 /** "80 × 6 ↓ 60 × 8" — the drops that followed a set, for read-only display. */
 export function formatDrops(drops) {
   return (drops || []).map(d => `${d.weight || '—'} × ${d.reps || '—'}`).join(' ↓ ');

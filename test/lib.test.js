@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { setCount, splitPrescription, parseExercise } from '../src/lib/prescription';
+import { tidy, link, unlink, move, groupOf, supersetLabel, nextInRound } from '../src/lib/supersets';
+import { formatExercise } from '../src/lib/prescription';
 import { padToMinDuration } from '../src/lib/workoutPadder';
 import { warmupSets } from '../src/lib/warmup';
 import { weekStart, weekStreak, weeklyTotals, strengthTrends } from '../src/lib/insights';
@@ -41,7 +43,7 @@ describe('padding short sessions', () => {
 describe('movement lookup', () => {
   const map = buildMovementMap([{ name: 'Squat', category: 'Core', equipment: 'Other' }]);
   it('lets the user override the library', () => expect(map.get('squat').category).toBe('Core'));
-  it.each([['pull-up', false], ['core', false], ['dips', false], ['weighted pull-up', true], ['bench press', true], ['rdl', true]])(
+  it.each([['pull-up', false], ['core', false], ['dips', false], ['weighted pull-up', true], ['bench press', true], ['rdl', true], ['walking lunge', false], ['step-up', false], ['goblet squat', true]])(
     '%s needs a weight: %s', (n, yes) => expect(needsWeight(map.get(n))).toBe(yes));
   it('asks nothing of unknown movements', () => expect(needsWeight(undefined)).toBe(false));
 });
@@ -150,5 +152,47 @@ describe('plans', () => {
         }
       }
     }
+  });
+});
+
+describe('supersets', () => {
+  const mk = str => str.split(' ').map(t => ({ name: t[0], ...(t[1] && { superset: t[1] }), sets: [{ done: false }, { done: false }] }));
+  const show = l => l.map(e => e.name + (e.superset ?? '')).join(' ');
+  it('drops groups of one and relabels in order', () => expect(show(tidy(mk('aB b cC dC eC fD gD')))).toBe('a b cA dA eA fB gB'));
+  it('links forwards and backwards, moving members together', () => {
+    let r = link(mk('a b c d'), 0, 2);
+    expect([show(r.exercises), r.anchor]).toEqual(['aA cA b d', 0]);
+    r = link(mk('a b c d'), 2, 0);
+    expect([show(r.exercises), r.anchor]).toEqual(['b cA aA d', 1]);
+  });
+  it('can take a member from another superset, dissolving it', () => expect(show(link(mk('aA bA cB dB'), 0, 3).exercises)).toBe('aA bA dA c'));
+  it('grows to three and unlinks again', () => {
+    const three = link(link(mk('a b c'), 0, 1).exercises, 0, 2).exercises;
+    expect(show(three)).toBe('aA bA cA');
+    const r = unlink(three, 1, 0);
+    expect([show(r.exercises), r.anchor]).toEqual(['bA cA a', 0]);
+    expect(show(unlink(mk('aA bA'), 0, 1).exercises)).toBe('a b');
+  });
+  it('joins when dropped inside, leaves when dragged away', () => {
+    expect(show(move(mk('aA bA c'), 2, 1))).toBe('aA cA bA');
+    expect(show(move(mk('aA bA c'), 0, 2))).toBe('b c a');
+  });
+  it('labels members', () => expect([0, 1, 2].map(i => supersetLabel(mk('a bA cA'), i))).toEqual([null, 'A1', 'A2']));
+  it('rests only once the round is complete, whatever the order', () => {
+    const l = mk('aA bA c');
+    expect(nextInRound(l, 0, 0)).toBe(1);
+    expect(nextInRound(l, 1, 0)).toBe(0);
+    l[0].sets[0].done = true;
+    expect(nextInRound(l, 1, 0)).toBeNull();
+    expect(nextInRound(l, 2, 0)).toBeNull();
+    l[1].sets.pop();
+    expect(nextInRound(l, 0, 1)).toBeNull();
+    expect(groupOf(l, 1)).toEqual([0, 1]);
+  });
+  it('survives the string form, padding included', () => {
+    const s = formatExercise('Squat', '3×5', 'A');
+    expect(parseExercise(s)).toEqual({ name: 'Squat', prescription: '3×5', superset: 'A' });
+    expect(parseExercise(formatExercise('Squat', '', 'A'))).toEqual({ name: 'Squat', prescription: '', superset: 'A' });
+    expect(parseExercise(padToMinDuration([s])[0])).toMatchObject({ prescription: '5×5', superset: 'A' });
   });
 });

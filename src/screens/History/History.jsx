@@ -2,13 +2,14 @@ import { useState, useRef, useMemo, Fragment } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getExercisesForDay } from '../../data/exercises';
 import { buildMovementMap } from '../../lib/movementLookup';
+import { supersetLabel } from '../../lib/supersets';
 import { confirmReplaceDraft } from '../../lib/draft';
 import { parseExercise, formatExercise, splitPrescription, setCount as parseSetCount } from '../../lib/prescription';
 import InsightsPanel from '../../components/InsightsPanel/InsightsPanel';
 import WorkoutOverlay from '../../components/WorkoutOverlay/WorkoutOverlay';
 import ProgressChart from '../../components/ProgressChart/ProgressChart';
 import BodyWeightChart from '../../components/BodyWeightChart/BodyWeightChart';
-import { formatDate, formatDuration, formatVolume, todayISO } from '../../utils';
+import { formatDate, formatDuration, formatVolume, formatLoad, todayISO } from '../../utils';
 import { buildRecords, fromLb, setVolumeLb, cleanDrops } from '../../lib/strength';
 import styles from './History.module.css';
 
@@ -20,7 +21,7 @@ function entryToExerciseStrings(entry) {
   return entry.exercises.map(ex => {
     const split = splitPrescription(ex.prescription);
     const n = ex.sets.length || split?.sets || 3;
-    return formatExercise(ex.name, split || !ex.prescription ? `${n}×${split?.target ?? ''}` : ex.prescription);
+    return formatExercise(ex.name, split || !ex.prescription ? `${n}×${split?.target ?? ''}` : ex.prescription, ex.superset);
   });
 }
 
@@ -288,7 +289,10 @@ export default function History() {
                 return (
                   <div key={i} className={styles.exCard}>
                     <div className={styles.exHeader}>
-                      <div className={styles.exName}>{ex.name}</div>
+                      <div className={styles.exName}>
+                        {supersetLabel(shown.exercises, i) && <span className={styles.supersetTag}>{supersetLabel(shown.exercises, i)}</span>}
+                        {ex.name}
+                      </div>
                       <span className={styles.setBadge}>{doneSets.length}/{ex.sets.length} sets</span>
                     </div>
                     {ex.sets.map((s, si) => (
@@ -320,7 +324,7 @@ export default function History() {
                           <div className={`${styles.setRowDetail}${s.done ? ' ' + styles.setDone : ''}`}>
                             <span className={styles.setNumDetail}>Set {si + 1}</span>
                             <span className={styles.setData}>
-                              {s.weight || '—'} {ex.unit} × {s.reps || '—'} reps
+                              {formatLoad(s, ex.unit)} × {s.reps || '—'} reps
                             </span>
                             <div className={`${styles.checkCircle}${s.done ? ' ' + styles.checkDone : ''}`} />
                           </div>
