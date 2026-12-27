@@ -10,10 +10,10 @@ const VERDICT = {
 };
 
 /** What the training log says overall: weekly volume and which lifts are moving. */
-export default function InsightsPanel({ history, unit, onSelect }) {
+export default function InsightsPanel({ history, bodyWeightLog, unit, onSelect }) {
   const today  = todayISO();
-  const weeks  = useMemo(() => weeklyTotals(history, today), [history, today]);
-  const trends = useMemo(() => strengthTrends(history, today), [history, today]);
+  const weeks  = useMemo(() => weeklyTotals(history, today, { bodyWeightLog }), [history, today, bodyWeightLog]);
+  const trends = useMemo(() => strengthTrends(history, today, bodyWeightLog), [history, today, bodyWeightLog]);
   const peak   = Math.max(1, ...weeks.map(w => w.volume));
   const current = weeks[weeks.length - 1];
 
@@ -47,12 +47,12 @@ export default function InsightsPanel({ history, unit, onSelect }) {
         <div className={styles.title}>Strength trends</div>
         <div className={styles.sub}>
           {trends.length
-            ? 'Best estimated 1RM, last 3 sessions against the 3 before'
+            ? 'Your best in the last 3 sessions against the 3 before'
             : 'Log an exercise six times to see whether it’s improving or stalling.'}
         </div>
         {trends.map(t => (
           <button key={t.name} className={styles.trend} onClick={() => onSelect(t.name)}>
-            <span className={styles.trendName}>{t.name}</span>
+            <span className={styles.trendName}>{t.name}{t.metric === 'reps' ? ' · reps' : t.metric === 'time' ? ' · time' : ''}</span>
             <span className={`${styles.verdict} ${styles[t.status]}`}>
               {VERDICT[t.status].icon} {VERDICT[t.status].label} {t.pct > 0 ? '+' : ''}{t.pct}%
             </span>

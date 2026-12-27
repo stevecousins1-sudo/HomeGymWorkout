@@ -1,4 +1,5 @@
 import { MOVEMENTS } from './movements';
+import { holdPrescription } from '../lib/holds';
 
 export const GOALS = [
   { id: 'strength',    label: 'Strength',    focusKey: 'str', desc: 'Build raw strength with heavy compound lifts' },
@@ -130,7 +131,7 @@ export function buildCustomPlan({ goal, focus, daysPerWeek, weeks, name, hasMach
     if (exerciseTemplates[dayName]) continue; // same day name already built
     const cats = DAY_CATS[patterns[i]];
     const exercises = pickExercises(cats, focus, goal, exCount, hasMachines, library);
-    exerciseTemplates[dayName] = exercises.map((ex, j) => `${ex.name} — ${prescribe(j, goal)}`);
+    exerciseTemplates[dayName] = exercises.map((ex, j) => `${ex.name} — ${holdPrescription(ex.name, prescribe(j, goal), ex)}`);
   }
 
   const goalObj = GOALS.find(g => g.id === goal);

@@ -4,6 +4,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { pool } = require('../db');
 const { requireAuth } = require('../middleware/auth');
+const { allowAttempt } = require('../loginLimit');
 
 const router = express.Router();
 
@@ -22,9 +23,8 @@ const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 /**
  * A one-time recovery code, formatted in groups for legibility.
  *
- * 20 characters of a 32-symbol alphabet is 100 bits of entropy. There is no
- * rate limiting on this API, so the code has to be strong enough that guessing
- * it stays infeasible without one.
+ * 20 characters of a 32-symbol alphabet is 100 bits of entropy, so guessing it
+ * is infeasible even without the attempt limit.
  */
 function generateRecoveryCode() {
   const bytes = crypto.randomBytes(20);
@@ -90,14 +90,17 @@ router.post('/recovery-code', requireAuth, async (req, res) => {
 
 router.post('/reset-password', async (req, res) => {
   const { email, code, password } = req.body;
-  if (!email || !code || !password) {
+  if (typeof email !== 'string' || !email || !code || typeof password !== 'string' || !password) {
     return res.status(400).json({ error: 'Email, recovery code and new password required' });
   }
   if (password.length < 8) {
     return res.status(400).json({ error: 'Password must be at least 8 characters' });
   }
   try {
-    const result = await pool.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase().trim()]);
+    const address = email.toLowerCase().trim();
+    const succeeded = await allowAttempt(req, res, 'reset', address);
+    if (!succeeded) return;
+    const result = await pool.query('SELECT * FROM users WHERE email = $1', [address]);
     const user = result.rows[0];
     // One message for every failure, so this can't be used to discover which
     // addresses have accounts.
@@ -106,6 +109,7 @@ router.post('/reset-password', async (req, res) => {
     if (!await bcrypt.compare(normaliseCode(code), user.recovery_code_hash)) {
       return res.status(401).json(invalid);
     }
+    await succeeded();
 
     const hash = await bcrypt.hash(password, 12);
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user.id]);
@@ -125,13 +129,19 @@ router.post('/reset-password', async (req, res) => {
 
 router.post('/login', async (req, res) => {
   const { email, password } = req.body;
-  if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
+  if (typeof email !== 'string' || !email || typeof password !== 'string' || !password) {
+    return res.status(400).json({ error: 'Email and password required' });
+  }
   try {
-    const result = await pool.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase().trim()]);
+    const address = email.toLowerCase().trim();
+    const succeeded = await allowAttempt(req, res, 'login', address);
+    if (!succeeded) return;
+    const result = await pool.query('SELECT * FROM users WHERE email = $1', [address]);
     const user = result.rows[0];
     if (!user || !await bcrypt.compare(password, user.password_hash)) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
+    await succeeded();
     res.json({ token: makeToken(user), user: publicUser(user) });
   } catch (err) {
     console.error(err);

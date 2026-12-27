@@ -1,5 +1,6 @@
 import { MOVEMENTS } from './data/movements';
 import { LB_PER_KG } from './lib/strength';
+import { formatSeconds } from './lib/holds';
 
 export function formatDate(isoDateStr) {
   const d = new Date(isoDateStr + 'T00:00:00');
@@ -150,6 +151,13 @@ export function resolveUnit(name, unitPrefs) {
 /** "80 kg", or "BW" for a set done with nothing added. */
 export function formatLoad(set, unit) {
   return set.weight ? `${set.weight} ${unit}` : set.done ? 'BW' : `— ${unit}`;
+}
+
+/** One logged set in words: "80 kg × 8 reps", "BW × 12 reps", "60s". */
+export function formatSet(set, unit, timed) {
+  if (!timed) return `${formatLoad(set, unit)} × ${set.reps || '—'} reps`;
+  const time = set.reps ? formatSeconds(set.reps) : '—';
+  return parseFloat(set.weight) > 0 ? `${set.weight} ${unit} × ${time}` : time;
 }
 
 /** "80 × 6 ↓ 60 × 8" — the drops that followed a set, for read-only display. */

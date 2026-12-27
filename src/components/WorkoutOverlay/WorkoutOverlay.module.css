@@ -1060,3 +1060,13 @@
   font-weight: 600;
   color: var(--brand);
 }
+
+.startHoldRow {
+  display: block;
+  width: 100%;
+  padding: 10px 14px;
+  background: var(--brand-light);
+  color: var(--brand-text);
+  font-size: 14px;
+  font-weight: 600;
+}

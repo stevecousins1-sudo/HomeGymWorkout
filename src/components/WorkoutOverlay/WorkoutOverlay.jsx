@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { useWorkoutTimer } from '../../hooks/useWorkoutTimer';
 import { getExercisesForDay } from '../../data/exercises';
 import { MOVEMENTS, searchMovements } from '../../data/movements';
+import HoldTimer from '../HoldTimer/HoldTimer';
 import RestTimer from '../RestTimer/RestTimer';
 import WorkoutSummary from '../WorkoutSummary/WorkoutSummary';
 import MovementForm from '../MovementForm/MovementForm';
@@ -15,9 +16,10 @@ import { parseExercise, formatExercise, setCount, splitPrescription } from '../.
 import { buildMovementMap, needsWeight } from '../../lib/movementLookup';
 import { groupOf, link, move, nextInRound, supersetLabel, tidy, unlink } from '../../lib/supersets';
 import { warmupSets as rampSets, topWeight } from '../../lib/warmup';
-import { buildRecords, e1rm, toLb, setVolumeLb, cleanDrops, lastPerformed, hasDoneSet } from '../../lib/strength';
+import { bodyWeightLbOn, buildRecords, cleanDrops, exerciseVolumeLb, hasDoneSet, lastPerformed, recordBroken, setStats } from '../../lib/strength';
+import { DEFAULT_HOLD_SECONDS, formatSeconds, holdPrescription, holdSeconds, isHold, isTimedExercise } from '../../lib/holds';
 import { applyMachineSubs } from '../../data/machineSubs';
-import { formatTimer, formatDate, formatDrops, formatLoad, localISO, convertWeight, resolveUnit } from '../../utils';
+import { formatTimer, formatDate, formatDrops, formatSet, localISO, convertWeight, resolveUnit } from '../../utils';
 import { getBuildLabel } from '../../lib/version';
 import styles from './WorkoutOverlay.module.css';
 
@@ -28,6 +30,11 @@ const REST_MAX       = 300;
 const SWIPE_LOCK_PX  = 60;
 const SWIPE_DELETE_W = 72;
 const MAX_DROPS      = 5;
+const HOLD_ADJUST    = 5;   // seconds per tap of − / + on a hold
+
+const RECORD_TOAST = {
+  weight: '🏆 Heaviest ever!', strength: '🏆 Strength PR!', reps: '🏆 Most reps ever!', time: '🏆 Longest hold ever!',
+};
 
 const BUILD_LABEL    = getBuildLabel();
 const MOV_CATEGORIES = ['All', 'Chest', 'Back', 'Legs', 'Shoulders', 'Arms', 'Core'];
@@ -37,11 +44,21 @@ function buildSets(prescription) {
 }
 function makeSet() { return { weight: '', reps: '', done: false }; }
 
-function buildExercises(dayNameOrList) {
+/** A fresh card. Holds get their target in seconds whatever they were given. */
+function newExercise(name, prescription, movement, superset) {
+  const target = holdPrescription(name, prescription, movement);
+  return {
+    name, prescription: target, timed: isHold(name, target, movement),
+    ...(superset && { superset }),
+    sets: buildSets(target), warmupSets: [],
+  };
+}
+
+function buildExercises(dayNameOrList, getMovement) {
   const rawList = Array.isArray(dayNameOrList) ? dayNameOrList : getExercisesForDay(dayNameOrList);
   return tidy(rawList.map(str => {
-    const parsed = parseExercise(str);
-    return { ...parsed, sets: buildSets(parsed.prescription), warmupSets: [] };
+    const { name, prescription, superset } = parseExercise(str);
+    return newExercise(name, prescription, getMovement(name), superset);
   }));
 }
 
@@ -51,7 +68,7 @@ function getExerciseHistory(exName, history, limit = 4) {
 
 export default function WorkoutOverlay({ workoutName, dayName, exercises: exercisesProp, isPlanWorkout, scheduleDate = null, hasMachines = true, draft = null, onComplete, onClose }) {
   const { addHistory, markScheduleEntry, unitPrefs, setUnitPref,
-          restPrefs, setRestPref, history, customMovements, addCustomMovement } = useApp();
+          restPrefs, setRestPref, history, customMovements, addCustomMovement, bodyWeightLog } = useApp();
   const navigate = useNavigate();
   // Owned here (not by the hook) so a resumed session keeps its original
   // start time and the timer doesn't reset to zero on reload.
@@ -76,7 +93,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     return _paddedStrings.current;
   }
 
-  const initList = () => buildExercises(getPaddedStrings());
+  const initList = () => buildExercises(getPaddedStrings(), getMovement);
 
   const [exercises, setExercises]         = useState(() => draft?.exercises ?? initList());
   const [units, setUnits]                 = useState(() => draft?.units ??
@@ -94,6 +111,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   // Exercise whose superset is being edited, and the set due next in a round.
   const [supersetIdx, setSupersetIdx]               = useState(null);
   const [nextUp, setNextUp]                         = useState(null);
+  // The hold being timed: { exIdx, setIdx, seconds }. Covers the whole workout.
+  const [hold, setHold]                             = useState(null);
   const [historyOpen, setHistoryOpen]               = useState(new Set());
   const [flashSet, setFlashSet]                     = useState(null);
   const [warmupPrompt, setWarmupPrompt]             = useState(null);
@@ -171,8 +190,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     clearDraft();
   }
 
-  // ── All-time bests from history (heaviest weight + best estimated 1RM) ───────
-  const prsByExercise = useMemo(() => buildRecords(history), [history]);
+  // ── All-time bests from history ──────────────────────────────────────────────
+  const prsByExercise = useMemo(() => buildRecords(history, bodyWeightLog), [history, bodyWeightLog]);
 
   // Bests set earlier in *this* session, so a second PR set only celebrates if
   // it actually beats the first one rather than re-firing off stale history.
@@ -240,9 +259,20 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     };
   }
 
-  function adjustReps(exIdx, setIdx, delta) {
+  /** What a hold is aiming for: typed in, else last time's, else the plan's. */
+  function holdTarget(ex, setIdx) {
+    return parseInt(ex.sets[setIdx].reps, 10)
+      || parseInt(lastSet(ex, setIdx)?.reps, 10)
+      || holdSeconds(splitPrescription(ex.prescription)?.target)
+      || DEFAULT_HOLD_SECONDS;
+  }
+
+  function adjustReps(exIdx, setIdx, step) {
+    const ex = exercises[exIdx];
+    const timed = isTimedExercise(ex);
+    const delta = timed ? step * HOLD_ADJUST : step;
     // From blank, start at the number already showing rather than at zero.
-    const shown = parseInt(lastSet(exercises[exIdx], setIdx)?.reps, 10) || 0;
+    const shown = timed ? holdTarget(ex, setIdx) : parseInt(lastSet(ex, setIdx)?.reps, 10) || 0;
     setExercises(prev => prev.map((ex, ei) =>
       ei !== exIdx ? ex : {
         ...ex,
@@ -253,15 +283,29 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     ));
   }
 
-  function toggleDone(exIdx, setIdx) {
+  function startHold(exIdx, setIdx) {
+    ensureAudioCtx();
+    setRestVisible(false);
+    setHold({ exIdx, setIdx, seconds: holdTarget(exercises[exIdx], setIdx) });
+  }
+
+  function finishHold(seconds) {
+    setHold(null);
+    toggleDone(hold.exIdx, hold.setIdx, seconds);
+  }
+
+  /** `held` is the time from the hold timer, which beats whatever was typed. */
+  function toggleDone(exIdx, setIdx, held) {
     const ex  = exercises[exIdx];
     let set = ex.sets[setIdx];
     if (!set.done) {
       // Ticking a blank set logs the numbers it's showing: same as last time,
-      // or the plan's target when that's a single figure ("8", "60s").
+      // or the plan's target when that's a single figure.
       const last = lastSet(ex, setIdx);
-      const target = splitPrescription(ex.prescription)?.target.match(/^(\d+)s?$/)?.[1];
-      set = { ...set, weight: set.weight || last?.weight || '', reps: set.reps || last?.reps || target || '' };
+      const target = isTimedExercise(ex)
+        ? holdTarget(ex, setIdx)
+        : splitPrescription(ex.prescription)?.target.match(/^\d+$/)?.[0];
+      set = { ...set, weight: set.weight || last?.weight || '', reps: String(held || set.reps || last?.reps || target || '') };
     }
     if (!set.done && needsWeight(getMovement(ex.name)) && (!set.weight || !set.reps)) {
       const key = `${exIdx}-${setIdx}`;
@@ -302,30 +346,17 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       setRestRunId(n => n + 1);
     }
 
-    // PR check — measured on estimated 1RM so a heavy triple can outrank a
-    // light set of twelve, with heaviest-ever weight tracked alongside it.
-    const exName = ex.name;
-    const unit   = units[exName];
-    const wLb    = toLb(set.weight, unit);
-    const r      = parseFloat(set.reps) || 0;
-    if (wLb > 0 && r > 0) {
-      const allTime = prsByExercise[exName];
-      const inSession = sessionBestRef.current[exName];
-      const bestWeight = Math.max(allTime?.weight || 0, inSession?.weight || 0);
-      const bestE1rm   = Math.max(allTime?.e1rm  || 0, inSession?.e1rm  || 0);
-
-      const est = e1rm(wLb, r);
-      const isWeightPR = wLb > bestWeight;
-      const isStrengthPR = est > bestE1rm;
-
-      if (isWeightPR || isStrengthPR) {
-        sessionBestRef.current[exName] = {
-          weight: Math.max(bestWeight, wLb),
-          e1rm: Math.max(bestE1rm, est),
-        };
-        setPrToast(isWeightPR ? '🏆 Heaviest ever!' : '🏆 Strength PR!');
-        setTimeout(() => setPrToast(null), 3000);
-      }
+    // Measured on estimated 1RM so a heavy triple can outrank a light set of
+    // twelve, and on reps or seconds where there's no weight. A record set
+    // earlier in this session counts as the one to beat.
+    const stats = setStats(set, ex, units[ex.name], bodyWeightLbOn(bodyWeightLog, localISO(new Date(startedAt))));
+    const best = { ...prsByExercise[ex.name], ...sessionBestRef.current[ex.name] };
+    const record = recordBroken(stats, best);
+    if (record) {
+      sessionBestRef.current[ex.name] = Object.fromEntries(
+        ['weight', 'e1rm', 'reps', 'seconds'].map(k => [k, Math.max(best[k] || 0, stats[k])]));
+      setPrToast(RECORD_TOAST[record]);
+      setTimeout(() => setPrToast(null), 3000);
     }
   }
 
@@ -399,6 +430,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       unit,
       history,
       isCompound: isBarbell(ex.name),
+      timed: isTimedExercise(ex),
     });
   }
 
@@ -423,11 +455,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   // `unit` is passed explicitly when the movement was just created — the unit
   // preference won't have propagated through context state yet.
   function addExercise(movement, unit) {
-    const prescription = '3×10';
-    setExercises(prev => [
-      ...prev,
-      { name: movement.name, prescription, sets: buildSets(prescription), warmupSets: [] },
-    ]);
+    setExercises(prev => [...prev, newExercise(movement.name, '3×10', movement)]);
     setUnits(prev => ({
       ...prev,
       [movement.name]: unit ?? resolveUnit(movement.name, unitPrefs),
@@ -552,8 +580,12 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   function swapExercise(newMov) {
     if (swapIdx === null) return;
     const old = exercises[swapIdx];
+    // Swapping a plank for crunches shouldn't leave you doing 60 seconds of them.
+    const wasTime = holdSeconds(splitPrescription(old.prescription)?.target);
+    const prescription = wasTime && !isHold(newMov.name, '', newMov) ? `${old.sets.length}×10` : old.prescription;
+    const fresh = newExercise(newMov.name, prescription, newMov, old.superset);
     setExercises(prev => prev.map((ex, i) =>
-      i !== swapIdx ? ex : { name: newMov.name, prescription: old.prescription, ...(old.superset && { superset: old.superset }), sets: old.sets.map(() => makeSet()), warmupSets: [] }
+      i !== swapIdx ? ex : { ...fresh, sets: old.sets.map(makeSet) }
     ));
     // Keep the unit if the movement is already on another card.
     setUnits(prev => ({ ...prev, [newMov.name]: prev[newMov.name] ?? resolveUnit(newMov.name, unitPrefs) }));
@@ -568,10 +600,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
 
   function handleSave() {
     const totalSets = exercises.reduce((acc, ex) => acc + ex.sets.filter(s => s.done).length, 0);
-    const totalVolume = exercises.reduce((acc, ex) => {
-      const unit = units[ex.name];
-      return acc + ex.sets.filter(s => s.done).reduce((a, s) => a + setVolumeLb(s, unit), 0);
-    }, 0);
+    // Without body weight, which is added on display (see entryVolumeLb).
+    const totalVolume = exercises.reduce((acc, ex) => acc + exerciseVolumeLb(ex, units[ex.name]), 0);
     if (totalSets === 0) return;
     // The day it started: a session that runs past midnight belongs to the
     // evening it began. A plan session is ticked off by its own scheduled date,
@@ -583,7 +613,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       markScheduleEntry(planned, 'skipped', false);
     }
     const exerciseData = exercises.map(ex => ({
-      name: ex.name, unit: units[ex.name], prescription: ex.prescription,
+      name: ex.name, unit: units[ex.name], prescription: ex.prescription, timed: isTimedExercise(ex),
       ...(ex.superset && { superset: ex.superset }),
       // RPE is what lets the next session autoregulate — it has to survive the save.
       sets: ex.sets.map(s => {
@@ -762,6 +792,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     // Nothing logged before? Show what the plan asks for ("8-10", "60s").
     const bodyweight = !needsWeight(getMovement(ex.name));
     const isNext   = !isWarmup && nextUp?.exIdx === exIdx && nextUp.setIdx === setIdx;
+    const timed    = isTimedExercise(ex);
     const target   = !isWarmup ? splitPrescription(ex.prescription)?.target : null;
 
     const drops        = isWarmup ? [] : set.drops ?? [];
@@ -799,7 +830,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
             <div className={styles.setLabelCol}>
               <span className={`${styles.setLabel}${isWarmup ? ' ' + styles.warmupLabel : ''}`}>{label}</span>
               {!isWarmup && (lastW || bodyweight) && last?.reps && (
-                <span className={styles.lastHint}>{lastW ? `${lastW} ${unit}` : 'BW'} × {last.reps}</span>
+                <span className={styles.lastHint}>{timed ? formatSeconds(last.reps) : `${lastW ? `${lastW} ${unit}` : 'BW'} × ${last.reps}`}</span>
               )}
             </div>
             <input
@@ -810,17 +841,19 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
               value={set.weight}
               onChange={e => onUpdate(exIdx, setIdx, 'weight', e.target.value)}
             />
-            <span className={styles.unitLabel}>{unit}</span>
-            <span className={styles.times}>×</span>
+            <span className={styles.unitLabel}>{timed && !set.weight ? '' : unit}</span>
+            <span className={styles.times}>{timed && !set.weight ? '' : '×'}</span>
             <button className={styles.repAdj} onClick={() => onAdjReps(exIdx, setIdx, -1)}>−</button>
             <input
               className={styles.repsInput}
               type="number" inputMode="numeric"
-              placeholder={last?.reps || target || '—'}
+              aria-label={`${label} ${timed ? 'seconds' : 'reps'}`}
+              placeholder={last?.reps || (timed && holdSeconds(target)) || target || '—'}
               value={set.reps}
               onChange={e => onUpdate(exIdx, setIdx, 'reps', e.target.value)}
             />
             <button className={styles.repAdj} onClick={() => onAdjReps(exIdx, setIdx, 1)}>+</button>
+            {timed && <span className={styles.unitLabel}>sec</span>}
             <button
               className={`${styles.completeBtn}${set.done ? ' ' + styles.done : ''}`}
               onClick={() => onToggleDone(exIdx, setIdx)}
@@ -881,7 +914,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                 </button>
               );
             })}
-            {drops.length < MAX_DROPS && (
+            {!timed && drops.length < MAX_DROPS && (
               <button className={styles.addDropBtn} onClick={() => addDrop(exIdx, setIdx)}>+ Drop</button>
             )}
           </div>
@@ -889,7 +922,12 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
         {/* Offered only where it's about to be useful — the set being worked on,
             or one already carrying drops — so a long exercise isn't a column
             of identical buttons. Ticked sets get it in their RPE bar instead. */}
-        {!isWarmup && !set.done && drops.length < MAX_DROPS && (isCurrent || drops.length > 0) && (
+        {timed && isCurrent && (
+          <button className={styles.startHoldRow} onClick={() => startHold(exIdx, setIdx)}>
+            ▶ Start {formatSeconds(holdTarget(ex, setIdx))} timer
+          </button>
+        )}
+        {!isWarmup && !timed && !set.done && drops.length < MAX_DROPS && (isCurrent || drops.length > 0) && (
           <button className={styles.addDropRow} onClick={() => addDrop(exIdx, setIdx)}>
             ↓ {drops.length > 0 ? 'Add another drop' : 'Add drop'}
           </button>
@@ -1103,7 +1141,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                                       <div key={di} className={styles.historySetRow}>
                                         <span className={styles.historySetNum}>Set {di + 1}</span>
                                         <span className={styles.historySetData}>
-                                          {formatLoad(s, sUnit)} × {s.reps || '—'} reps
+                                          {formatSet(s, sUnit, isTimedExercise(sx))}
                                           {s.drops?.length > 0 && (
                                             <span className={styles.historyDrops}> ↓ {formatDrops(s.drops)}</span>
                                           )}
@@ -1164,6 +1202,17 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
           </button>
         )}
       </div>
+
+      {hold && (
+        <HoldTimer
+          name={exercises[hold.exIdx].name}
+          label={`Set ${hold.setIdx + 1}`}
+          seconds={hold.seconds}
+          audioCtx={audioCtxRef.current}
+          onDone={finishHold}
+          onCancel={() => setHold(null)}
+        />
+      )}
 
       {/* Workout summary */}
       {showSummary && (

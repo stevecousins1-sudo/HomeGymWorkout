@@ -13,6 +13,8 @@
 // reps were there.
 
 import { toLb, fromLb, hasDoneSet } from './strength';
+import { formatSeconds, holdSeconds } from './holds';
+import { splitPrescription } from './prescription';
 
 // Smallest change you can actually load. Plates go on a barbell in pairs, so
 // the smallest kg plate (1.25) moves the bar by 2.5; dumbbells and cable
@@ -21,6 +23,8 @@ const ROUNDING = {
   kg: { compound: 2.5, isolation: 1.25 },
   lb: { compound: 5,   isolation: 2.5 },
 };
+
+const HOLD_STEP = 5;   // seconds added to a hold at a time
 
 // Per-session weight jump. Compounds move in bigger steps than isolation work.
 const INCREMENT = {
@@ -102,6 +106,22 @@ function missedRange(summary, range) {
   return summary && range ? summary.minReps < range.min : false;
 }
 
+/** Holds: reach the target on every set, then add a few seconds at a time. */
+function nextHold(exName, prescription, unit, history) {
+  const [last] = recentSessions(exName, history, 1);
+  const held = (last?.ex.sets || []).filter(s => s.done).map(s => parseFloat(s.reps) || 0).filter(n => n > 0);
+  if (!held.length) return null;
+
+  const shortest = Math.min(...held);
+  const target = holdSeconds(splitPrescription(prescription)?.target) ?? 0;
+  const next = shortest < target ? Math.min(shortest + HOLD_STEP, target) : shortest + HOLD_STEP;
+  return {
+    action: 'add-rep', weight: null, reps: next, unit, delta: 0,
+    label: `Try ${formatSeconds(next)}`,
+    rationale: `Last time: ${held.length}×${formatSeconds(shortest)}. Hold a little longer.`,
+  };
+}
+
 /**
  * Work out what to do next for one exercise.
  *
@@ -109,7 +129,9 @@ function missedRange(summary, range) {
  *          null when there's no history to reason from, or the prescription
  *          has no numeric rep target.
  */
-export function getProgression({ exName, prescription, unit, history, isCompound = false }) {
+export function getProgression({ exName, prescription, unit, history, isCompound = false, timed = false }) {
+  if (timed) return nextHold(exName, prescription, unit, history);
+
   const range = parseRepRange(prescription);
   if (!range) return null;
 
@@ -121,12 +143,11 @@ export function getProgression({ exName, prescription, unit, history, isCompound
 
   // Bodyweight work (or anything logged without a load): progress reps only.
   if (last.weight <= 0) {
-    const target = Math.min(last.minReps + 1, range.max);
-    if (target <= last.minReps) return null;
+    const target = last.minReps + 1;
     return {
       action: 'add-rep', weight: null, reps: target, unit, delta: 0,
       label: `Try ${target} reps`,
-      rationale: `Last time: ${last.setCount}×${last.minReps}. Add a rep.`,
+      rationale: `Last time: ${last.setCount}×${last.minReps}. Add a rep${last.minReps >= range.max ? ', or some weight' : ''}.`,
     };
   }
 

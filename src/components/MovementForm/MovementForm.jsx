@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { MUSCLE_GROUPS, EQUIPMENT_OPTIONS } from '../../data/movements';
+import { isHoldName } from '../../lib/holds';
 import styles from './MovementForm.module.css';
 
 /**
@@ -8,7 +9,7 @@ import styles from './MovementForm.module.css';
  * created from the Movements screen — equipment in particular, which the plate
  * calculator and the no-machines substitution both read.
  *
- * Pass `editing` ({ name, category, equipment, unit }) to change an existing
+ * Pass `editing` ({ name, category, equipment, timed, unit }) to change an existing
  * movement. Its name is fixed: training history is filed under it.
  *
  * `existing` is the full movement list (built-in + custom) and is used to
@@ -27,9 +28,12 @@ export default function MovementForm({
   const [category, setCategory]   = useState(editing?.category ?? initialCategory);
   const [equipment, setEquipment] = useState(editing?.equipment ?? 'Barbell');
   const [unit, setUnit]           = useState(editing?.unit ?? 'lb');
+  // Follows the name ("… plank" is a hold) until chosen.
+  const [timedChoice, setTimed]   = useState(editing?.timed ?? null);
   const [error, setError]         = useState('');
 
   const trimmed = name.trim();
+  const timed   = timedChoice ?? isHoldName(trimmed);
 
   function handleSubmit() {
     if (!trimmed) {
@@ -40,7 +44,7 @@ export default function MovementForm({
       setError('A movement with this name already exists');
       return;
     }
-    onSave({ name: trimmed, category, equipment }, unit);
+    onSave({ name: trimmed, category, equipment, timed }, unit);
   }
 
   return (
@@ -87,6 +91,22 @@ export default function MovementForm({
               onClick={() => setEquipment(eq)}
             >
               {eq}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className={styles.fieldGroup}>
+        <label className={styles.fieldLabel}>Count sets in</label>
+        <div className={styles.unitToggle}>
+          {[[false, 'Reps'], [true, 'Seconds']].map(([value, text]) => (
+            <button
+              key={text}
+              className={`${styles.unitBtn}${timed === value ? ' ' + styles.unitBtnActive : ''}`}
+              aria-pressed={timed === value}
+              onClick={() => setTimed(value)}
+            >
+              {text}
             </button>
           ))}
         </div>

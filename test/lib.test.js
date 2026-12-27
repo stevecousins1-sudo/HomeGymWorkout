@@ -6,8 +6,9 @@ import { padToMinDuration } from '../src/lib/workoutPadder';
 import { warmupSets } from '../src/lib/warmup';
 import { weekStart, weekStreak, weeklyTotals, strengthTrends } from '../src/lib/insights';
 import { buildMovementMap, needsWeight } from '../src/lib/movementLookup';
-import { buildRecords, e1rm, setVolumeLb, e1rmSeries } from '../src/lib/strength';
+import { buildRecords, e1rm, setVolumeLb, progressSeries, analyseTrend, setStats, recordBroken, entryVolumeLb, exerciseVolumeLb, usesBodyWeight, bodyWeightLbOn } from '../src/lib/strength';
 import { getProgression, parseRepRange } from '../src/lib/progression';
+import { holdSeconds, isHold, holdPrescription, isTimedExercise, formatSeconds } from '../src/lib/holds';
 import { calcPlates } from '../src/lib/plates';
 import { generateSchedule, addDaysISO, resolveUnit, formatVolume, repairShiftedSchedule } from '../src/utils';
 import { EXERCISE_MAP, getExercisesForDay } from '../src/data/exercises';
@@ -75,7 +76,7 @@ describe('insights', () => {
     expect(weekStreak(h, '2026-04-13')).toBe(0);
   });
   it('totals the right weeks', () => {
-    const t = weeklyTotals([entry('2026-04-01', 'Squat', [[1, 1]])], '2026-04-06', 2);
+    const t = weeklyTotals([entry('2026-04-01', 'Squat', [[1, 1]])], '2026-04-06', { weeks: 2 });
     expect(t.map(w => [w.week, w.workouts])).toEqual([['2026-03-30', 1], ['2026-04-06', 0]]);
   });
   it('puts lifts that need attention first and drops abandoned ones', () => {
@@ -97,7 +98,7 @@ describe('strength', () => {
   });
   it('charts the best of two cards for one exercise', () => {
     const h = [{ date: '2026-01-01', exercises: [{ name: 'A', unit: 'lb', sets: sets([50, 1]) }, { name: 'A', unit: 'lb', sets: sets([90, 1]) }] }];
-    expect(e1rmSeries('A', h)[0].e1rm).toBe(90);
+    expect(progressSeries('A', h).points[0].value).toBe(90);
   });
 });
 
@@ -195,4 +196,75 @@ describe('supersets', () => {
     expect(parseExercise(formatExercise('Squat', '', 'A'))).toEqual({ name: 'Squat', prescription: '', superset: 'A' });
     expect(parseExercise(padToMinDuration([s])[0])).toMatchObject({ prescription: '5×5', superset: 'A' });
   });
+});
+
+describe('holds', () => {
+  it('reads durations', () => expect(['60s', '30-45s', '1min', '12', '8-10', 'max', undefined].map(holdSeconds)).toEqual([60, 30, 60, null, null, null, null]));
+  it('knows what is timed', () => {
+    for (const [n, p, want] of [['Plank', '3×12', true], ['Side plank', '', true], ['Hollow hold', '3×10', true], ['Balance', '3×30s', true],
+      ['Plank shoulder tap', '3×10', false], ['Hang clean', '3×5', false], ['Metcon', 'AMRAP 12min', false]]) expect(isHold(n, p), n).toBe(want);
+    expect(isHold('My plank', '3×10', { timed: false })).toBe(false);
+    expect(isHold('Farmer carry', '3×10', { timed: true })).toBe(true);
+    expect(isTimedExercise({ name: 'Plank', timed: false })).toBe(false);
+  });
+  it('restates rep targets in seconds, for holds only', () => {
+    expect(['3×12', '3×60', '3×45s', '5×max'].map(p => holdPrescription('Plank', p))).toEqual(['3×30s', '3×60s', '3×45s', '5×max']);
+    expect(holdPrescription('Crunch', '3×12')).toBe('3×12');
+  });
+  it('is never handed reps by the padder', () => {
+    const out = padToMinDuration(['Crunch — 3×12'], { targetMinutes: 60 });
+    expect(out.find(s => s.startsWith('Plank — '))).toMatch(/×30s$/);
+  });
+  it('formats', () => expect([45, 90, 150].map(formatSeconds)).toEqual(['45s', '90s', '2:30']));
+  it('suggests longer holds', () => {
+    const go = (secs, prescription) => getProgression({ exName: 'Plank', prescription, unit: 'lb', timed: true, history: [entry('2026-01-05', 'Plank', secs.map(s => ['', s]))] })?.reps;
+    expect([go([60, 60], '2×60s'), go([57, 60], '2×60s'), go([30], '3×60s')]).toEqual([65, 60, 35]);
+  });
+  it('has no volume or 1RM, only a longest time', () => {
+    const e = entry('2026-01-05', 'Plank', [[20, 60], [20, 45]]);
+    expect(exerciseVolumeLb(e.exercises[0])).toBe(0);
+    expect(buildRecords([e]).Plank).toMatchObject({ seconds: 60, e1rm: 0, weight: 0, reps: 0 });
+    expect(progressSeries('Plank', [e])).toMatchObject({ metric: 'time', points: [{ value: 60 }] });
+  });
+});
+
+describe('bodyweight progress', () => {
+  const log = [{ date: '2026-01-10', weight: 180, unit: 'lb' }, { date: '2026-02-10', weight: 100, unit: 'kg' }];
+  it('knows which exercises lift all of you', () => {
+    for (const n of ['Pull-up', 'Chin-up', 'Weighted pull-up', 'Dips', 'Ring dip', 'Muscle-up']) expect(usesBodyWeight(n), n).toBe(true);
+    for (const n of ['Push-up', 'Australian pull-up', 'Bench dip', 'Assisted pull-up', 'Hip dips', 'Bench press']) expect(usesBodyWeight(n), n).toBe(false);
+  });
+  it('uses the body weight of the day', () => {
+    expect(['2026-01-01', '2026-01-20', '2026-02-10'].map(d => Math.round(bodyWeightLbOn(log, d)))).toEqual([180, 180, 220]);
+    expect(bodyWeightLbOn([], '2026-01-01')).toBe(0);
+  });
+  it('records reps in a set and a workout', () => {
+    const h = [entry('2026-01-02', 'Push-up', [['', 12], ['', 10]]), entry('2026-01-01', 'Push-up', [['', 15]])];
+    expect(buildRecords(h)['Push-up']).toMatchObject({ reps: 15, workoutReps: 22, e1rm: 0 });
+  });
+  it('adds body weight to pull-ups once it is known', () => {
+    const h = [entry('2026-01-20', 'Pull-up', [[20, 5]], 'lb')];
+    expect(buildRecords(h, [])['Pull-up'].e1rm).toBeCloseTo(e1rm(20, 5));
+    expect(buildRecords(h, log)['Pull-up']).toMatchObject({ e1rm: e1rm(200, 5), rawWeight: 20, e1rmBody: true });
+    expect(entryVolumeLb({ ...h[0], volume: 100 }, log)).toBe(100 + 180 * 5);
+    expect(entryVolumeLb({ ...h[0], volume: 100 }, [])).toBe(100);
+  });
+  it('trends on reps without a weight, and on load with one', () => {
+    const h = [12, 11, 11, 10, 9, 9].map((r, i) => entry(`2026-01-2${9 - i}`, 'Pull-up', [['', r]]));
+    expect(analyseTrend('Pull-up', h)).toMatchObject({ metric: 'reps', status: 'progressing', prev: 10, now: 12 });
+    expect(analyseTrend('Pull-up', h, { bodyWeightLog: log })).toMatchObject({ metric: 'e1rm', status: 'progressing' });
+  });
+  it('celebrates the right records', () => {
+    const ex = { name: 'Pull-up' };
+    const is = (set, best, bw = 0) => recordBroken(setStats(set, ex, 'lb', bw), best);
+    expect(is({ weight: '', reps: 12 }, { reps: 11 })).toBe('reps');
+    expect(is({ weight: '', reps: 11 }, { reps: 11 })).toBeNull();
+    expect(is({ weight: '', reps: 11 }, undefined)).toBeNull();
+    expect(is({ weight: 10, reps: 1 }, { reps: 11 }, 180)).toBe('weight');
+    // Same set at half a pound heavier is not a strength record.
+    expect(is({ weight: 10, reps: 5 }, { weight: 10, e1rm: e1rm(190, 5) }, 180.5)).toBeNull();
+    expect(is({ weight: 10, reps: 6 }, { weight: 10, e1rm: e1rm(190, 5) }, 180)).toBe('strength');
+  });
+  it('keeps suggesting reps past the top of the range', () =>
+    expect(getProgression({ exName: 'Push-up', prescription: '3×8-10', unit: 'lb', history: [entry('2026-01-05', 'Push-up', [['', 10]])] }).reps).toBe(11));
 });

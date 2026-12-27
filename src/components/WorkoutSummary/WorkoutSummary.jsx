@@ -1,9 +1,23 @@
 import { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { formatTimer, formatVolume } from '../../utils';
-import { e1rm, toLb, fromLb, setVolumeLb } from '../../lib/strength';
+import { formatTimer, formatVolume, todayISO } from '../../utils';
+import { bodyVolumeLb, bodyWeightLbOn, exerciseVolumeLb, fromLb, recordBroken, setStats } from '../../lib/strength';
+import { formatSeconds, isTimedExercise } from '../../lib/holds';
 import { supersetLabel } from '../../lib/supersets';
 import styles from './WorkoutSummary.module.css';
+
+const RECORD_LABEL = {
+  weight: 'Heaviest ever 🏆', strength: 'Strength PR 🏆', reps: 'Most reps ever 🏆', time: 'Longest hold 🏆',
+};
+
+/** The best of what was done, in whatever it's measured in: "80 kg", "12 reps", "60s". */
+function bestDone(ex, unit) {
+  const done = ex.sets.filter(s => s.done);
+  const max = field => Math.max(0, ...done.map(s => parseFloat(s[field]) || 0));
+  if (isTimedExercise(ex)) return max('reps') > 0 ? formatSeconds(max('reps')) : null;
+  if (max('weight') > 0) return `${max('weight')} ${unit}`;
+  return max('reps') > 0 ? `${max('reps')} reps` : null;
+}
 
 function buildShareText(workoutName, elapsed, exercises, units, totalVolume, prsHit, volumeUnit) {
   const lines = [
@@ -14,9 +28,9 @@ function buildShareText(workoutName, elapsed, exercises, units, totalVolume, prs
   exercises.forEach(ex => {
     const unit = units[ex.name] || 'lb';
     const doneSets = ex.sets.filter(s => s.done);
-    const maxW = doneSets.reduce((m, s) => Math.max(m, parseFloat(s.weight) || 0), 0);
+    const best = bestDone(ex, unit);
     const dropSets = doneSets.filter(s => s.drops?.length > 0).length;
-    lines.push(`• ${ex.name} — ${doneSets.length} set${doneSets.length === 1 ? '' : 's'}${maxW > 0 ? ` @ ${maxW} ${unit}` : ''}${dropSets > 0 ? ` (${dropSets} with drops)` : ''}`);
+    lines.push(`• ${ex.name} — ${doneSets.length} set${doneSets.length === 1 ? '' : 's'}${best ? ` @ ${best}` : ''}${dropSets > 0 ? ` (${dropSets} with drops)` : ''}`);
   });
   if (prsHit.length) {
     lines.push('', '🏆 PRs: ' + prsHit.map(p => p.name).join(', '));
@@ -28,7 +42,7 @@ function buildShareText(workoutName, elapsed, exercises, units, totalVolume, prs
 export default function WorkoutSummary({
   workoutName, elapsed, exercises, units, prsByExercise, notes, onSave, onDiscard, onBack,
 }) {
-  const { saveTemplate, globalUnit } = useApp();
+  const { saveTemplate, globalUnit, bodyWeightLog } = useApp();
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateName, setTemplateName]     = useState(workoutName);
   const [templateSaved, setTemplateSaved]   = useState(false);
@@ -36,33 +50,26 @@ export default function WorkoutSummary({
 
   const doneSetsTotal = exercises.reduce((a, ex) => a + ex.sets.filter(s => s.done).length, 0);
 
-  const totalVolume = exercises.reduce((acc, ex) => {
-    const unit = units[ex.name] || 'lb';
-    return acc + ex.sets.filter(s => s.done).reduce((a, s) => a + setVolumeLb(s, unit), 0);
-  }, 0);
+  const bodyLb = bodyWeightLbOn(bodyWeightLog, todayISO());
+  const totalVolume = exercises.reduce((acc, ex) => acc + exerciseVolumeLb(ex, units[ex.name] || 'lb'), 0)
+    + bodyVolumeLb(exercises, bodyLb);
 
-  // A PR is a new best estimated 1RM (or simply the heaviest weight ever
-  // handled) — not a bigger weight × reps number, which just rewards
-  // switching to lighter, higher-rep sets.
+  // A PR is a new best estimated 1RM, the heaviest weight ever handled, or the
+  // most reps or seconds without one — not a bigger weight × reps number, which
+  // just rewards switching to lighter, higher-rep sets.
   const prsHit = exercises.flatMap(ex => {
-    const prev = prsByExercise[ex.name];
-    const unit = units[ex.name] || 'lb';
-    let isWeightPR = false, bestE1rm = 0;
-    for (const s of ex.sets.filter(s => s.done)) {
-      const wLb = toLb(s.weight, unit);
-      const r   = parseFloat(s.reps) || 0;
-      if (wLb <= 0 || r <= 0) continue;
-      if (wLb > (prev?.weight || 0)) isWeightPR = true;
-      bestE1rm = Math.max(bestE1rm, e1rm(wLb, r));
-    }
-    const isStrengthPR = bestE1rm > (prev?.e1rm || 0);
-    if (!isWeightPR && !isStrengthPR) return [];
+    const unit  = units[ex.name] || 'lb';
+    const stats = ex.sets.filter(s => s.done).map(s => setStats(s, ex, unit, bodyLb));
+    const broken = stats.map(s => recordBroken(s, prsByExercise[ex.name]));
+    const record = ['weight', 'strength', 'time', 'reps'].find(kind => broken.includes(kind));
+    if (!record) return [];
+    const top = key => Math.max(...stats.map(s => s[key]));
     return [{
       name: ex.name,
-      label: isWeightPR ? 'Heaviest ever 🏆' : 'Strength PR 🏆',
-      detail: bestE1rm > 0
-        ? `est. 1RM ${Math.round(fromLb(bestE1rm, unit))} ${unit}`
-        : null,
+      label: RECORD_LABEL[record],
+      detail: record === 'time' ? formatSeconds(top('seconds'))
+        : record === 'reps' ? `${top('reps')} reps`
+        : `est. 1RM ${Math.round(fromLb(top('e1rm'), unit))} ${unit}`,
     }];
   });
 
@@ -138,7 +145,7 @@ export default function WorkoutSummary({
           {exercises.map((ex, i) => {
             const unit     = units[ex.name] || 'lb';
             const doneSets = ex.sets.filter(s => s.done);
-            const maxW     = doneSets.reduce((m, s) => Math.max(m, parseFloat(s.weight) || 0), 0);
+            const best     = bestDone(ex, unit);
             const dropSets = doneSets.filter(s => s.drops?.length > 0).length;
             return (
               <div key={i} className={styles.exRow}>
@@ -147,7 +154,7 @@ export default function WorkoutSummary({
                   {ex.name}
                 </div>
                 <div className={styles.exMeta}>
-                  {doneSets.length} set{doneSets.length === 1 ? '' : 's'}{maxW > 0 ? ` · ${maxW} ${unit} max` : ''}
+                  {doneSets.length} set{doneSets.length === 1 ? '' : 's'}{best ? ` · ${best} max` : ''}
                   {dropSets > 0 ? ` · ${dropSets} with drops` : ''}
                 </div>
               </div>

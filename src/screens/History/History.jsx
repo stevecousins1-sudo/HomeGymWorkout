@@ -9,10 +9,12 @@ import InsightsPanel from '../../components/InsightsPanel/InsightsPanel';
 import WorkoutOverlay from '../../components/WorkoutOverlay/WorkoutOverlay';
 import ProgressChart from '../../components/ProgressChart/ProgressChart';
 import BodyWeightChart from '../../components/BodyWeightChart/BodyWeightChart';
-import { formatDate, formatDuration, formatVolume, formatLoad, todayISO } from '../../utils';
-import { buildRecords, fromLb, setVolumeLb, cleanDrops } from '../../lib/strength';
+import { formatDate, formatDuration, formatVolume, formatSet, todayISO } from '../../utils';
+import { buildRecords, fromLb, exerciseVolumeLb, entryVolumeLb, cleanDrops, progressSeries, usesBodyWeight } from '../../lib/strength';
+import { formatSeconds, isTimedExercise } from '../../lib/holds';
 import styles from './History.module.css';
 
+const METRIC_TITLE = { e1rm: 'estimated 1RM', reps: 'most reps in a set', time: 'longest hold' };
 const CAT_ORDER = ['Chest', 'Back', 'Legs', 'Shoulders', 'Arms', 'Core'];
 
 /** Same exercises and rep targets, with as many sets as were actually laid out. */
@@ -81,9 +83,10 @@ export default function History() {
 
   // All-time records grouped by muscle category, ranked by estimated 1RM
   const groupedRecords = useMemo(() => {
-    const recs = buildRecords(history);
+    const recs = buildRecords(history, bodyWeightLog);
     const grouped = {};
     for (const [name, rec] of Object.entries(recs)) {
+      if (!rec.e1rm && !rec.reps && !rec.seconds) continue;   // only ever skipped
       const cat = movMap.get(name.toLowerCase())?.category || 'Other';
       if (!grouped[cat]) grouped[cat] = [];
       grouped[cat].push({ name, ...rec });
@@ -92,12 +95,16 @@ export default function History() {
       grouped[cat].sort((a, b) => b.e1rm - a.e1rm);
     }
     return grouped;
-  }, [history, movMap]);
+  }, [history, movMap, bodyWeightLog]);
 
   const filteredExNames = useMemo(() => {
     const q = exSearch.trim().toLowerCase();
     return q ? allExerciseNames.filter(n => n.toLowerCase().includes(q)) : allExerciseNames;
   }, [allExerciseNames, exSearch]);
+
+  const selectedSeries = useMemo(
+    () => selectedEx && progressSeries(selectedEx, history, { bodyWeightLog }),
+    [selectedEx, history, bodyWeightLog]);
 
   function handleExport() {
     const data = JSON.stringify(history, null, 2);
@@ -131,7 +138,7 @@ export default function History() {
   }
 
   const totalWorkouts = history.length;
-  const totalVolume   = history.reduce((a, h) => a + h.volume, 0);
+  const totalVolume   = history.reduce((a, h) => a + entryVolumeLb(h, bodyWeightLog), 0);
   const avgSets       = history.length > 0
     ? Math.round(history.reduce((a, h) => a + h.sets, 0) / history.length)
     : 0;
@@ -141,10 +148,7 @@ export default function History() {
   function recalc(entry) {
     const done = ex => (ex.sets || []).filter(s => s.done);
     const sets = (entry.exercises || []).reduce((a, ex) => a + done(ex).length, 0);
-    const volume = (entry.exercises || []).reduce((a, ex) => {
-      const unit = ex.unit || 'lb';
-      return a + done(ex).reduce((x, s) => x + setVolumeLb(s, unit), 0);
-    }, 0);
+    const volume = (entry.exercises || []).reduce((a, ex) => a + exerciseVolumeLb(ex), 0);
     return { ...entry, sets, volume: Math.round(volume) };
   }
 
@@ -244,7 +248,7 @@ export default function History() {
               <div className={styles.chipLabel}>Duration</div>
             </div>
             <div className={styles.chip}>
-              <div className={styles.chipValue}>{formatVolume(shown.volume, globalUnit)}</div>
+              <div className={styles.chipValue}>{formatVolume(entryVolumeLb(shown, bodyWeightLog), globalUnit)}</div>
               <div className={styles.chipLabel}>Volume</div>
             </div>
             <div className={styles.chip}>
@@ -307,7 +311,7 @@ export default function History() {
                               onChange={e => editSet(i, si, 'weight', e.target.value)}
                             />
                             <span className={styles.editUnit}>{ex.unit}</span>
-                            <span className={styles.editTimes}>×</span>
+                            <span className={styles.editTimes}>{isTimedExercise(ex) ? 'sec' : '×'}</span>
                             <input
                               className={styles.editInput}
                               type="number" inputMode="numeric"
@@ -324,7 +328,7 @@ export default function History() {
                           <div className={`${styles.setRowDetail}${s.done ? ' ' + styles.setDone : ''}`}>
                             <span className={styles.setNumDetail}>Set {si + 1}</span>
                             <span className={styles.setData}>
-                              {formatLoad(s, ex.unit)} × {s.reps || '—'} reps
+                              {formatSet(s, ex.unit, isTimedExercise(ex))}
                             </span>
                             <div className={`${styles.checkCircle}${s.done ? ' ' + styles.checkDone : ''}`} />
                           </div>
@@ -493,7 +497,7 @@ export default function History() {
                   </div>
                   <div className={styles.cardMeta}>
                     <span className={styles.metaItem}>{formatDuration(entry.duration)}</span>
-                    <span className={styles.metaItem}>{formatVolume(entry.volume, globalUnit)}</span>
+                    <span className={styles.metaItem}>{formatVolume(entryVolumeLb(entry, bodyWeightLog), globalUnit)}</span>
                     <span className={styles.metaItem}>{entry.sets} sets</span>
                   </div>
                   {entry.notes?.trim() && (
@@ -546,11 +550,16 @@ export default function History() {
 
                 {selectedEx ? (
                   <>
-                    <div className={styles.chartTitle}>{selectedEx} — estimated 1RM</div>
-                    <ProgressChart exerciseName={selectedEx} history={history} />
+                    <div className={styles.chartTitle}>{selectedEx} — {METRIC_TITLE[selectedSeries.metric]}</div>
+                    <ProgressChart series={selectedSeries} />
+                    {usesBodyWeight(selectedEx) && bodyWeightLog.length === 0 && (
+                      <button className={styles.bwPrompt} onClick={() => setActiveTab('weight')}>
+                        Log your body weight to count it here →
+                      </button>
+                    )}
                   </>
                 ) : (
-                  <InsightsPanel history={history} unit={globalUnit} onSelect={name => { setSelectedEx(name); setExDropOpen(false); }} />
+                  <InsightsPanel history={history} bodyWeightLog={bodyWeightLog} unit={globalUnit} onSelect={name => { setSelectedEx(name); setExDropOpen(false); }} />
                 )}
               </>
             )}
@@ -569,9 +578,9 @@ export default function History() {
                     <div key={rec.name} className={styles.recordRow}>
                       <div className={styles.recordName}>
                         {rec.name}
-                        {rec.e1rmReps > 1 && (
+                        {rec.e1rm > 0 && (rec.e1rmReps > 1 || rec.e1rmBody) && (
                           <span className={styles.recordSource}>
-                            from {rec.e1rmWeight} {rec.unit} × {rec.e1rmReps}
+                            from {[rec.e1rmBody && 'body weight', rec.e1rmWeight > 0 && `${rec.e1rmWeight} ${rec.unit}`].filter(Boolean).join(' + ')} × {rec.e1rmReps}
                           </span>
                         )}
                       </div>
@@ -583,7 +592,20 @@ export default function History() {
                         )}
                         {rec.rawWeight > 0 && (
                           <span className={styles.recordSecondary}>
-                            🏆 {rec.rawWeight} {rec.rawUnit} heaviest
+                            🏆 {rec.rawWeight} {rec.rawUnit} {usesBodyWeight(rec.name) ? 'most added' : 'heaviest'}
+                          </span>
+                        )}
+                        {rec.reps > 0 && (
+                          <span className={rec.e1rm > 0 ? styles.recordSecondary : styles.recordBest}>
+                            🔁 {rec.reps} reps <span className={styles.recordBestLabel}>best set</span>
+                          </span>
+                        )}
+                        {rec.workoutReps > rec.reps && (
+                          <span className={styles.recordSecondary}>{rec.workoutReps} reps in a workout</span>
+                        )}
+                        {rec.seconds > 0 && (
+                          <span className={styles.recordBest}>
+                            ⏱ {formatSeconds(rec.seconds)} <span className={styles.recordBestLabel}>longest</span>
                           </span>
                         )}
                       </div>

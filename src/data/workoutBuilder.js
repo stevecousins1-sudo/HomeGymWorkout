@@ -1,3 +1,4 @@
+import { holdPrescription } from '../lib/holds';
 import { MOVEMENTS } from './movements';
 
 function shuffle(arr) {
@@ -116,7 +117,7 @@ export function buildWorkoutFromMovement(primary, customMovements = []) {
   const support = pickSupportExercise(primary.category, usedNames, library);
   const exercises = [primary, ...picked.slice(0, 4), ...(support ? [support] : [])];
 
-  return exercises.map((ex, i) => `${ex.name} — ${prescriptionFor(ex, i)}`);
+  return exercises.map((ex, i) => `${ex.name} — ${holdPrescription(ex.name, prescriptionFor(ex, i), ex)}`);
 }
 
 export function workoutNameForMovement(movement) {

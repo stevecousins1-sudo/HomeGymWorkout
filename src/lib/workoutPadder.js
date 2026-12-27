@@ -1,3 +1,4 @@
+import { holdPrescription } from './holds';
 import { MOVEMENTS } from '../data/movements';
 import { buildMovementMap } from './movementLookup';
 import { parseExercise, formatExercise, splitPrescription, setCount } from './prescription';
@@ -91,7 +92,8 @@ export function padToMinDuration(exerciseStrings, { targetMinutes = TARGET_MIN, 
 
   for (const cand of candidates) {
     if (est >= targetMinutes || parsed.length >= MAX_EXERCISES) break;
-    parsed.push({ name: cand.name, setCount: inferSets, reps: inferReps });
+    const { target } = splitPrescription(holdPrescription(cand.name, `${inferSets}×${inferReps}`, cand));
+    parsed.push({ name: cand.name, setCount: inferSets, reps: target });
     est += EX_TRANS_MIN + inferSets * SET_MIN;
     existingNames.add(cand.name.toLowerCase());
   }

@@ -52,6 +52,13 @@ async function initDb() {
     -- bcrypt hash of the one-time recovery code; the code itself is shown to
     -- the user once and never stored.
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_code_hash TEXT;
+    -- Recent sign-in and recovery attempts, see loginLimit.js.
+    CREATE TABLE IF NOT EXISTS auth_attempts (
+      key TEXT PRIMARY KEY,
+      count INTEGER NOT NULL DEFAULT 1,
+      window_start TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS auth_attempts_window_idx ON auth_attempts (window_start);
   `);
   console.log('Database ready');
 }

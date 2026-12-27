@@ -1,5 +1,5 @@
-import { useState, useMemo } from 'react';
-import { e1rmSeries, fromLb } from '../../lib/strength';
+import { useState } from 'react';
+import { fromLb } from '../../lib/strength';
 import styles from './ProgressChart.module.css';
 
 function shortDate(iso) {
@@ -7,23 +7,20 @@ function shortDate(iso) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-export default function ProgressChart({ exerciseName, history }) {
+/** Charts one exercise, given its `progressSeries()`. */
+export default function ProgressChart({ series: { metric, points } }) {
   const [tooltip, setTooltip] = useState(null);
 
-  // Plot estimated 1RM rather than heaviest weight: it accounts for reps, so
-  // a set of 8 that beats last week's set of 5 shows up as the progress it is.
-  const { dataPoints, unit } = useMemo(() => {
-    const series = e1rmSeries(exerciseName, history, 12);
-    const u = series[series.length - 1]?.unit || 'lb';
-    return {
-      unit: u,
-      dataPoints: series.map(p => ({
-        date: p.date,
-        weight: Math.round(fromLb(p.e1rm, u) * 10) / 10,
-        source: p.weight > 0 && p.reps > 0 ? `${p.weight} × ${p.reps}` : null,
-      })),
-    };
-  }, [exerciseName, history]);
+  // Estimated 1RM rather than heaviest weight where there is one: it accounts for
+  // reps, so a set of 8 that beats last week's set of 5 shows as progress.
+  const unit = metric === 'e1rm' ? points.at(-1)?.unit : metric === 'reps' ? 'reps' : 'sec';
+  const dataPoints = points.map(p => ({
+    date: p.date,
+    weight: metric === 'e1rm' ? Math.round(fromLb(p.value, unit) * 10) / 10 : p.value,
+    source: metric === 'e1rm'
+      ? `${[p.body && 'BW', p.weight > 0 && `${p.weight} ${p.unit}`].filter(Boolean).join(' + ')} × ${p.reps}`
+      : metric === 'reps' ? `${p.total} in total` : null,
+  }));
 
   if (dataPoints.length < 2) {
     return (
@@ -109,11 +106,11 @@ export default function ProgressChart({ exerciseName, history }) {
                 {tooltip.p.weight} {unit}
               </text>
               <text x={rx + 44} y={ty + 13} textAnchor="middle" fontSize="8.5" fill="var(--text-hint)">
-                est. 1RM
+                {metric === 'e1rm' ? 'est. 1RM' : metric === 'reps' ? 'best set' : 'longest hold'}
               </text>
               {tooltip.p.source && (
                 <text x={rx + 44} y={ty + 24} textAnchor="middle" fontSize="9" fill="var(--text-hint)">
-                  {tooltip.p.source} {unit}
+                  {tooltip.p.source}
                 </text>
               )}
             </g>

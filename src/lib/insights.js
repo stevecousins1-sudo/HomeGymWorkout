@@ -1,5 +1,5 @@
 import { addDaysISO } from '../utils';
-import { analyseTrend } from './strength';
+import { analyseTrend, entryVolumeLb } from './strength';
 
 /** The Monday of the week a 'YYYY-MM-DD' date falls in. */
 export function weekStart(iso) {
@@ -8,7 +8,7 @@ export function weekStart(iso) {
 }
 
 /** Workouts, sets and volume for each of the last `weeks` weeks, oldest first. */
-export function weeklyTotals(history, today, weeks = 8) {
+export function weeklyTotals(history, today, { weeks = 8, bodyWeightLog } = {}) {
   const thisWeek = weekStart(today);
   const out = Array.from({ length: weeks }, (_, i) => ({
     week: addDaysISO(thisWeek, (i - weeks + 1) * 7), workouts: 0, sets: 0, volume: 0,
@@ -19,7 +19,7 @@ export function weeklyTotals(history, today, weeks = 8) {
     if (!w) continue;
     w.workouts += 1;
     w.sets += h.sets || 0;
-    w.volume += h.volume || 0;
+    w.volume += entryVolumeLb(h, bodyWeightLog);
   }
   return out;
 }
@@ -40,15 +40,15 @@ export function weekStreak(history, today) {
 const URGENCY = { regressing: 0, plateau: 1, progressing: 2 };
 
 /**
- * Strength trend for every exercise with enough sessions to judge, those
+ * Trend (strength, reps or time) for every exercise with enough sessions to judge, those
  * needing attention first. Lifts not trained in the last eight weeks are left
  * out: "stalled" is meaningless for something you stopped doing.
  */
-export function strengthTrends(history, today) {
+export function strengthTrends(history, today, bodyWeightLog) {
   const since = addDaysISO(today, -56);
   const names = new Set(history.filter(h => h.date >= since).flatMap(h => (h.exercises || []).map(e => e.name)));
   return [...names]
-    .map(name => ({ name, ...analyseTrend(name, history) }))
+    .map(name => ({ name, ...analyseTrend(name, history, { bodyWeightLog }) }))
     .filter(t => t.status)
     .sort((a, b) => URGENCY[a.status] - URGENCY[b.status] || a.pct - b.pct);
 }

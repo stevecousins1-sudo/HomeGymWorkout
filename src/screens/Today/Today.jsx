@@ -70,7 +70,7 @@ export default function Today() {
   // Custom movements count towards the heatmap too — they're often exactly the
   // ones a user does most.
   const movMap = useMemo(() => buildMovementMap(customMovements), [customMovements]);
-  const thisWeek = useMemo(() => weeklyTotals(history, today, 1)[0], [history, today]);
+  const thisWeek = useMemo(() => weeklyTotals(history, today, { weeks: 1 })[0], [history, today]);
   const streak   = useMemo(() => weekStreak(history, today), [history, today]);
 
   // Weekly volume per muscle group

@@ -526,4 +526,124 @@ export default {
     await page.locator('[class*="templateStartBtn"]').click();
     await page.getByText('A2', { exact: true }).waitFor();
   },
+
+  'a hold is counted down, ticked off and recorded': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Plank', '3×12'], ['Crunch', '3×12']) },
+      history: [session('Core', day(-2), [ex('Plank', 'lb', [['', 6]], '1×6s')])] });
+    await startTemplate(page, WEB, acc);
+    const c = card(page, 'Plank');
+    await c.getByText('3×30s', { exact: true }).waitFor();   // not 12 reps of plank
+    await c.getByLabel('Set 1 seconds').fill('7');
+    await weights(c).first().fill('102.5');   // the widest a hold row gets
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/hold-weight.png' });
+    await weights(c).first().fill('');
+    await c.getByText('Start 7s timer').click();
+    await page.getByText('Get ready').waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/hold.png' });
+    await page.locator('[class*="countdown"]').waitFor({ timeout: 15000 });   // done, and resting
+    await page.getByText('Longest hold ever!').waitFor();
+    assert.equal(await c.locator('[class*="rpeBar"]').count(), 1);
+    // Stopping early logs what was held; cancelling logs nothing.
+    await c.getByText('Start 7s timer').click();
+    await page.getByText('Hold', { exact: true }).waitFor();
+    await page.waitForTimeout(2200);
+    await page.getByText('Stop & log').click();
+    assert.equal(await c.getByLabel('Set 2 seconds').inputValue(), '2');
+    await c.getByText('Start 7s timer').click();
+    await page.getByRole('dialog').getByText('Cancel').click();
+    assert.equal(await c.locator('[class*="rpeBar"]').count(), 2);
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/hold-card.png' });
+    await save(page);
+    const h = (await synced(acc, 2)).find(w => w.name === 'T');
+    assert.equal(h.exercises[0].timed, true);
+    assert.deepEqual(h.exercises[0].sets.map(s => s.done && s.reps), ['7', '2', false]);
+    assert.equal(Number(h.volume), 0);
+    await page.getByText('Records', { exact: true }).click();
+    await page.getByText(/⏱ 7s/).waitFor();
+  },
+
+  'swapping a hold for rep work gives it reps': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Plank', '3×60s']) } });
+    await startTemplate(page, WEB, acc);
+    await page.getByText('Swap ↕').click();
+    await page.locator('[class*="swapOption"]', { hasText: /^Crunch/ }).click();
+    await card(page, 'Crunch').getByText('3×10', { exact: true }).waitFor();
+    assert.equal(await page.getByText(/Start .* timer/).count(), 0);
+  },
+
+  'a movement of your own can be timed': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Crunch']) } });
+    await startTemplate(page, WEB, acc);
+    await page.getByText('+ Add exercise').click();
+    await page.getByText(/[Cc]reate/).first().click();
+    await page.getByPlaceholder(/Landmine/).fill('Bear crawl');
+    await page.getByText('Bodyweight', { exact: true }).click();
+    await page.getByText('Seconds', { exact: true }).click();
+    await page.getByText('Create & add').click();
+    await card(page, 'Bear crawl').getByText('Start 30s timer').waitFor();
+    await poll(async () => assert.equal((await acc.api('/api/settings')).custom_movements[0].timed, true));
+  },
+
+  'bodyweight work gets records, trends and volume': async ({ page, API, WEB }) => {
+    const hist = [12, 11, 11, 10, 9, 9].map((r, i) => ({ ...session('Pull', day(-3 * i - 1), [
+      ex('Pull-up', 'kg', [['', r], ['', 8]]), ex('Push-up', 'lb', [['', r * 2]])]), volume: 0 }));
+    const acc = await account(API, { settings: { global_unit: 'kg', templates: template(['Pull-up', '2×8-10'], ['Push-up', '2×20']) }, history: hist });
+    await signIn(page, WEB, acc, '/history');
+    const row = name => page.locator('[class*="recordRow"]', { hasText: name });
+    await page.getByText('Records', { exact: true }).click();
+    await row('Pull-up').getByText(/12 reps/).waitFor();
+    await row('Pull-up').getByText('20 reps in a workout').waitFor();
+    await page.getByText('Progress', { exact: true }).click();
+    await page.getByText(/Pull-up · reps/).click();
+    await page.getByText('Pull-up — most reps in a set').waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/bw-chart.png' });
+    await page.getByText(/Log your body weight to count it/).click();
+    await page.getByPlaceholder('Weight (kg)').fill('80');
+    await page.getByText('Log', { exact: true }).click();
+    // Counted for workouts done before it was logged: 110 pull-ups at 80 kg.
+    await page.getByText('8,800 kg').waitFor();
+    await page.getByText('Records', { exact: true }).click();
+    await row('Pull-up').getByText(/from body weight × 12/).waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/bw-records.png' });
+    await page.locator('nav').getByText('Workout', { exact: true }).click();
+    await page.getByText(/My Templates/).click();
+    await page.locator('[class*="templateStartBtn"]').click();
+    await reps(card(page, 'Pull-up')).first().fill('13');
+    await ticks(card(page, 'Pull-up')).first().click();
+    await page.getByText('Most reps ever!').waitFor();
+    await page.getByText('Finish', { exact: true }).click();
+    await page.getByText('1,040 kg').waitFor();
+    await page.getByText(/Most reps ever/).last().waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/bw-summary.png' });
+  },
+
+  'password and recovery guesses run out': async ({ page, API, WEB }) => {
+    const acc = await account(API);
+    const post = (path, body, ip) => fetch(API + '/api/auth/' + path, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip }, body: JSON.stringify({ email: acc.email, ...body }) });
+    const wrong = { password: 'not-it-at-all' }, right = { password: 'password1' };
+    // A burst sent all at once is still held to ten.
+    const burst = await Promise.all(Array.from({ length: 14 }, () => post('login', wrong, '203.0.113.1')));
+    assert.deepEqual([401, 429].map(c => burst.filter(r => r.status === c).length), [10, 4]);
+    const blocked = await post('login', right, '203.0.113.1');
+    assert.equal(blocked.status, 429, 'the right password must not get through either');
+    assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+    assert.match((await blocked.json()).error, /Try again in 15 minutes/);
+    assert.equal((await post('login', right, '203.0.113.2')).status, 200, 'the owner elsewhere is not locked out');
+    // Spread over many addresses, the account's own limit stops it.
+    const spread = [];
+    for (let i = 0; i < 5; i++) spread.push(...await Promise.all(Array.from({ length: 9 }, () => post('login', wrong, `198.51.100.${i}`))));
+    assert.equal(spread.filter(r => r.status === 401).length, 40);
+    // Codes are counted separately, so there's still a way in.
+    const code = { code: 'AAAAA-AAAAA-AAAAA-AAAAA', password: 'password2' };
+    const resets = await Promise.all(Array.from({ length: 12 }, () => post('reset-password', code, '203.0.113.1')));
+    assert.deepEqual([401, 429].map(c => resets.filter(r => r.status === c).length), [10, 2]);
+    assert.equal((await post('login', { email: { a: 1 }, ...right }, '203.0.113.9')).status, 400);
+    // And the form says so.
+    await page.goto(WEB);
+    await page.getByPlaceholder('you@example.com').fill(acc.email);
+    await page.locator('input[type="password"]').fill('password1');
+    await page.locator('button[type="submit"]').click();
+    await page.getByText(/Too many attempts. Try again in \d+ minutes/).waitFor();
+  },
 };

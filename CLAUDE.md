@@ -19,7 +19,7 @@ npm run e2e        # the real app end to end (e2e/); add words to filter by test
 cd api && npm run dev     # API with --watch
 ```
 
-`npm run lint` reports **39 pre-existing errors**. Compare against that
+`npm run lint` reports **38 pre-existing errors**. Compare against that
 baseline rather than expecting zero; most are `react-hooks` v7 rules firing on
 existing patterns, plus `api/` being CommonJS linted as ESM browser code (every
 new `require` in `api/` adds one more `no-undef`).
@@ -132,6 +132,8 @@ templates, unit and rest preferences — hangs off `useApp()`.
   `toISOString()`, which gives the UTC date and shifts a day either side of
   midnight UTC. Plans stored by the old UTC code are repaired on load by
   `repairShiftedSchedule()`.
+- **Sign-in attempts** are limited in `api/loginLimit.js`, counted in Postgres. Any
+  new endpoint that checks a password or code must call `allowAttempt()` first.
 - **Recovery codes** are stored only as a bcrypt hash. Accounts created before
   they existed have none; login/refresh return `user.hasRecoveryCode` so the
   Today screen can prompt for one.
@@ -161,7 +163,16 @@ templates, unit and rest preferences — hangs off `useApp()`.
   interval — background tabs are throttled and the count stalls. See
   `useWorkoutTimer` and `RestTimer`.
 - **e1RM** (`src/lib/strength.js`) is the canonical strength metric for records,
-  charts and progression. Prefer it over raw weight or volume.
+  charts and progression. Prefer it over raw weight or volume. Where there's no
+  load to go by, `progressSeries()` falls back to reps, or seconds for holds;
+  `setStats()`/`recordBroken()` decide records for both the toast and the summary.
+- **Pull-ups and dips** (`usesBodyWeight()`) count the body weight logged for that
+  day. `history.volume` is stored *without* it, so logging one later applies to
+  past workouts: always display volume through `entryVolumeLb()`.
+- **Holds** (`lib/holds.js`) keep their seconds in `reps`, with `timed: true` on the
+  exercise. Test with `isTimedExercise()`, which also recognises older sessions,
+  and pass generated prescriptions through `holdPrescription()` or a plank gets
+  "3×12". Custom movements carry the user's choice as `movement.timed`.
 
 ### Custom movements
 
