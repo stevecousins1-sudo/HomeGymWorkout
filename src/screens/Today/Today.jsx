@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import WorkoutOverlay from '../../components/WorkoutOverlay/WorkoutOverlay';
 import MachinePrompt from '../../components/MachinePrompt/MachinePrompt';
+import AccountSheet from '../../components/AccountSheet/AccountSheet';
 import RecoverySheet from '../../components/RecoverySheet/RecoverySheet';
 import { getExercisesForDay } from '../../data/exercises';
 import { parseExercise, formatExercise } from '../../lib/prescription';
@@ -60,6 +61,7 @@ export default function Today() {
   // A session interrupted by a reload, a crash or an OS eviction. Its age is
   // stamped once on load rather than recomputed on every render.
   const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [resumable, setResumable] = useState(() => {
     const d = loadDraft();
     if (!d) return null;
@@ -234,11 +236,11 @@ export default function Today() {
               </button>
               <button
                 className={styles.themeBtn}
-                onClick={() => setRecoveryOpen(true)}
-                aria-label="Recovery code"
-                title="Recovery code"
+                onClick={() => setAccountOpen(true)}
+                aria-label="Account"
+                title="Account"
               >
-                🔑
+                👤
               </button>
             </div>
             <button className={styles.signOutBtn} onClick={logout} title={user?.email}>
@@ -567,6 +569,14 @@ export default function Today() {
       {maxesOpen && <TrainingMaxSheet cycle={maxesCycle} onClose={() => setMaxesOpen(false)} />}
 
       {pendingWorkout && <MachinePrompt onAnswer={handleMachineAnswer} />}
+
+      {accountOpen && (
+        <AccountSheet
+          email={user?.email ?? ''}
+          onRecovery={() => { setAccountOpen(false); setRecoveryOpen(true); }}
+          onClose={() => setAccountOpen(false)}
+        />
+      )}
 
       {recoveryOpen && (
         <RecoverySheet

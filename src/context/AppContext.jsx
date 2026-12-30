@@ -4,6 +4,7 @@ import { enqueue, flush, retryParked, unsyncedWorkouts, pendingSettings, pending
          discardParkedWorkout, subscribe as subscribeOutbox, onOpSynced, onOpFailed } from '../lib/outbox';
 import { readCache, writeCache, clearCache } from '../lib/cache';
 import { movePlan } from '../lib/planShift';
+import { mergeSettings } from '../lib/backup';
 import { PLANS } from '../data/plans';
 import { repairShiftedSchedule } from '../utils';
 
@@ -357,6 +358,17 @@ export function AppProvider({ children }) {
     return rows.length;
   }, []);
 
+  /** Add whatever a backup has that's missing here. Returns the settings changed. */
+  const restoreSettings = useCallback((backup) => {
+    let restored = [];
+    change(s => {
+      const patch = mergeSettings(s, backup);
+      restored = Object.keys(patch);
+      return restored.length ? patch : null;
+    });
+    return restored;
+  }, [change]);
+
   // ── Preferences ────────────────────────────────────────────────────────────
   const setUnitPref = useCallback((name, unit) => change(s => ({
     unit_prefs: { ...s.unit_prefs, [name]: unit },
@@ -450,6 +462,8 @@ export function AppProvider({ children }) {
       updateHistoryEntry,
       deleteHistoryEntry,
       importHistory,
+      settings,
+      restoreSettings,
       customMovements: settings.custom_movements,
       addCustomMovement,
       updateCustomMovement,

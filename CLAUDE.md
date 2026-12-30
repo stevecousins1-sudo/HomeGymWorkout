@@ -19,7 +19,7 @@ npm run e2e        # the real app end to end (e2e/); add words to filter by test
 cd api && npm run dev     # API with --watch
 ```
 
-`npm run lint` reports **38 pre-existing errors**. Compare against that
+`npm run lint` reports **40 pre-existing errors**. Compare against that
 baseline rather than expecting zero; most are `react-hooks` v7 rules firing on
 existing patterns, plus `api/` being CommonJS linted as ESM browser code (every
 new `require` in `api/` adds one more `no-undef`).
@@ -71,8 +71,9 @@ Pushing a feature branch alone deploys nothing. Egress to
 are connected, `list_deploys` shows whether the commit went live. Otherwise say
 the deploy is unconfirmed.
 
-The static site and the API deploy from the same blueprint and should ship
-together. If the front end ships without the API, calls using newer settings
+The live services were created by hand, not from a Render Blueprint, so editing
+`render.yaml` changes nothing on Render: make the same change in the dashboard.
+The static site and the API both deploy on push and should ship together. If the front end ships without the API, calls using newer settings
 fields return 500; the outbox retries them rather than dropping them, but the
 UI misbehaves until the API catches up.
 
@@ -144,6 +145,11 @@ templates, unit and rest preferences — hangs off `useApp()`.
   `repairShiftedSchedule()`.
 - **Sign-in attempts** are limited in `api/loginLimit.js`, counted in Postgres. Any
   new endpoint that checks a password or code must call `allowAttempt()` first.
+- **Sessions** are JWTs carrying `v`, the account's `token_version`, which
+  `requireAuth` checks on every request. Changing or resetting a password must go
+  through `setPassword()`, which raises it and so signs out other devices.
+- **Backups** (`lib/backup.js`) cover history and every setting. Restoring only adds,
+  and validates what it adds, so a new setting needs a rule in `LISTS` or `MAPS`.
 - **Recovery codes** are stored only as a bcrypt hash. Accounts created before
   they existed have none; login/refresh return `user.hasRecoveryCode` so the
   Today screen can prompt for one.

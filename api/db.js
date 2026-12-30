@@ -5,6 +5,18 @@ const pool = new Pool({
   ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false,
 });
 
+// On Render's private network a database's host is a bare name; from outside it
+// is a full domain. Logged because only the first still works once outside
+// access to the database is closed.
+function networkOf(url) {
+  if (!url) return 'local';
+  try {
+    return new URL(url).hostname.includes('.') ? 'public address' : 'private network';
+  } catch {
+    return 'unknown address';
+  }
+}
+
 async function initDb() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
@@ -53,6 +65,8 @@ async function initDb() {
     -- bcrypt hash of the one-time recovery code; the code itself is shown to
     -- the user once and never stored.
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_code_hash TEXT;
+    -- Goes up when the password changes, which signs out every other device.
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
     -- Recent sign-in and recovery attempts, see loginLimit.js.
     CREATE TABLE IF NOT EXISTS auth_attempts (
       key TEXT PRIMARY KEY,
@@ -61,7 +75,7 @@ async function initDb() {
     );
     CREATE INDEX IF NOT EXISTS auth_attempts_window_idx ON auth_attempts (window_start);
   `);
-  console.log('Database ready');
+  console.log(`Database ready (${networkOf(process.env.DATABASE_URL)})`);
 }
 
 module.exports = { pool, initDb };

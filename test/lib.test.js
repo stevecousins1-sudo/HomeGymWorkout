@@ -11,6 +11,7 @@ import { buildRecords, e1rm, setVolumeLb, progressSeries, analyseTrend, setStats
 import { getProgression, parseRepRange } from '../src/lib/progression';
 import { holdSeconds, isHold, holdPrescription, isTimedExercise, formatSeconds } from '../src/lib/holds';
 import { applyProgram, convertSetWeight, cyclePosition, describeSets, estimatedMax, programExercises, repsToBeat, sessionProgram, trainingMax } from '../src/lib/fiveThreeOne';
+import { buildBackup, describeRestore, mergeSettings, readBackup } from '../src/lib/backup';
 import { calcPlates } from '../src/lib/plates';
 import { generateSchedule, addDaysISO, resolveUnit, formatVolume, repairShiftedSchedule } from '../src/utils';
 import { EXERCISE_MAP, getExercisesForDay } from '../src/data/exercises';
@@ -396,5 +397,42 @@ describe('moving a plan', () => {
     expect(show(split(four, 1))).toBe('aA bA cB dB');
     expect(show(split(four, 0))).toBe('a- bA cA dA');
     expect(show(split(tidy(four.slice(0, 2)), 0))).toBe('a- b-');
+  });
+});
+
+describe('backups', () => {
+  const empty = { active_plan: null, unit_prefs: {}, global_unit: 'lb', rest_prefs: {}, custom_movements: [], templates: [], custom_plans: [], body_weight_log: [], has_machines: null, exercise_notes: {} };
+  const full = {
+    active_plan: { planId: '531', planName: 'Wendler', schedule: [{ date: '2026-01-05', dayName: 'Squat' }], program: { run: 1, cycles: {} } },
+    unit_prefs: { '*': 'kg', Squat: 'lb' }, global_unit: 'kg', rest_prefs: { Squat: 180 },
+    custom_movements: [{ name: 'Yoke walk', category: 'Legs', equipment: 'Other', custom: true }],
+    templates: [{ id: 5, name: 'T', exercises: [{ name: 'Squat', prescription: '3×5' }] }],
+    custom_plans: [{ id: 'c1', name: 'Mine', weeks: 4, schedule: [0], dayNames: ['A'], exerciseTemplates: { A: ['Squat — 3×5'] } }],
+    body_weight_log: [{ date: '2026-01-01', weight: 80, unit: 'kg' }], has_machines: false, exercise_notes: { Squat: 'Pins on 4' },
+  };
+  it('puts everything back into an empty account, once', () => {
+    const { workouts, settings } = readBackup(JSON.parse(JSON.stringify(buildBackup([{ id: 'a', date: '2026-01-01', name: 'W', exercises: [] }], full))));
+    expect(workouts).toHaveLength(1);
+    expect({ ...empty, ...mergeSettings(empty, settings) }).toEqual(full);
+    expect(mergeSettings(full, settings)).toEqual({});
+  });
+  it('never replaces what is already there', () => {
+    const mine = { ...empty, active_plan: { planName: 'Now' }, unit_prefs: { '*': 'lb' }, exercise_notes: { Squat: 'Pins on 6' },
+      custom_movements: [{ name: 'yoke walk', category: 'Back', equipment: 'Barbell' }], body_weight_log: [{ date: '2026-01-01', weight: 82, unit: 'kg' }, { date: '2026-02-01', weight: 81, unit: 'kg' }] };
+    const patch = mergeSettings(mine, { ...full, body_weight_log: [...full.body_weight_log, { date: '2026-01-15', weight: 79, unit: 'kg' }] });
+    expect(Object.keys(patch).sort()).toEqual(['body_weight_log', 'custom_plans', 'rest_prefs', 'templates', 'unit_prefs']);
+    expect(patch.unit_prefs).toEqual({ '*': 'lb', Squat: 'lb' });
+    expect(patch.body_weight_log.map(w => w.weight)).toEqual([82, 79, 81]);
+  });
+  it('ignores rubbish, and still reads old files', () => {
+    const junk = { custom_movements: [null, {}, 'x', { name: 'A' }], templates: {}, custom_plans: [{ id: 1 }], body_weight_log: [{ date: 'x' }], exercise_notes: [1], unit_prefs: { a: 'stone' }, rest_prefs: { a: 'long' }, active_plan: { planName: 'x', schedule: [{}] } };
+    expect(mergeSettings(empty, junk)).toEqual({});
+    expect(readBackup([{ date: '2026-01-01', name: 'W' }, {}])).toMatchObject({ workouts: [{ name: 'W' }], settings: {} });
+    for (const bad of [null, 5, {}, { settings: {} }]) expect(() => readBackup(bad)).toThrow();
+  });
+  it('says what came back', () => {
+    expect(describeRestore(2, ['exercise_notes', 'custom_movements', 'global_unit'])).toBe('Restored 2 workouts, movements and exercise notes');
+    expect(describeRestore(1, [])).toBe('Restored 1 workout');
+    expect(describeRestore(0, [])).toMatch(/already here/);
   });
 });

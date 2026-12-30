@@ -30,3 +30,4 @@ services:
 databases:
   - name: homegymworkout-db
     plan: starter
+    ipAllowList: []   # reachable only from Render's private network

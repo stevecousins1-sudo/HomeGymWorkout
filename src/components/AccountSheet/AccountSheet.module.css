@@ -1,0 +1,160 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.sheet {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 680px;
+  max-height: 88dvh;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  background: var(--bg-primary);
+}
+
+.header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.close {
+  padding: 4px 6px;
+  font-size: 16px;
+  color: var(--text-secondary);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 20px max(16px, env(safe-area-inset-bottom));
+}
+
+.form .body {
+  padding-bottom: 4px;
+}
+
+.email {
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: block;
+  width: 100%;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 15px;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.row:last-child {
+  border-bottom: none;
+}
+
+.danger {
+  color: var(--red);
+}
+
+.intro {
+  margin-bottom: 14px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.field {
+  display: block;
+  margin-bottom: 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.field input {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 16px;
+}
+
+.error {
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--red);
+}
+
+.success {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--green-light);
+  color: var(--green-text);
+  font-size: 13px;
+}
+
+.actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 10px;
+  padding: 12px 20px max(16px, env(safe-area-inset-bottom));
+}
+
+.back,
+.submit {
+  padding: 13px;
+  border-radius: var(--radius-lg);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.back {
+  flex: 1;
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.submit {
+  flex: 2;
+  background: var(--brand);
+  color: #fff;
+}
+
+.submitDanger {
+  background: var(--red);
+}
+
+.submit:disabled,
+.back:disabled {
+  opacity: 0.55;
+}

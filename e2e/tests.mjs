@@ -16,7 +16,7 @@ async function save(page) {
   await page.getByText('Finish', { exact: true }).click();
   await page.getByText('Save & Close').click();
 }
-const synced = (acc, n = 1) => poll(async () => { const h = await acc.api('/api/history'); assert.equal(h.length, n, 'workouts on server'); return h; });
+const synced = (acc, n = 1) => poll(async () => { const h = await acc.api('/api/history'); assert.equal(h.length, n, 'workouts on server'); return h; }, 20000);   // the password-guessing test keeps the API busy
 const planToday = (dayName, extra = [], more = {}) => ({
   planId: 'x', planName: 'My plan', startDate: day(-7),
   schedule: [{ date: day(0), dayName, week: 1, skipped: false, done: false }, ...extra], ...more,
@@ -126,7 +126,7 @@ export default {
     await up();
     await synced(acc, 2);
     await up();
-    await page.getByText(/already present/).waitFor();
+    await page.getByText(/already here/).waitFor();
     assert.equal((await acc.api('/api/history')).length, 2);
   },
 
@@ -815,5 +815,104 @@ export default {
     await page.locator('textarea[aria-label="Note for Bench press"]').fill('');
     await weights(card(page, 'Bench press')).first().click();
     await poll(async () => assert.deepEqual((await acc.api('/api/settings')).exercise_notes, {}));
+  },
+
+  'a backup made on one account restores everything to another': async ({ page, context, API, WEB }) => {
+    const settings = {
+      custom_movements: [{ name: 'Yoke walk', category: 'Legs', equipment: 'Other', custom: true }], exercise_notes: { Squat: 'Pins on 4' },
+      templates: template(['Squat', '3×5']), body_weight_log: [{ date: day(-2), weight: 80, unit: 'kg' }],
+      active_plan: planToday('Push A'), unit_prefs: { '*': 'kg' },
+    };
+    const from = await account(API, { settings, history: [session('Leg day', day(-1), [ex('Squat', 'kg', [[100, 5]])])] });
+    // The phone's share sheet, standing in for iOS.
+    await page.addInitScript(() => {
+      navigator.canShare = () => true;
+      navigator.share = async ({ files }) => { window.shared = { name: files[0].name, text: await files[0].text() }; };
+      const real = window.matchMedia.bind(window);
+      window.matchMedia = q => (q.includes('pointer') ? { matches: true } : real(q));
+    });
+    await signIn(page, WEB, from, '/history');
+    await page.getByText('Leg day').waitFor();
+    await page.getByText('Back up', { exact: true }).click();
+    const file = await page.waitForFunction(() => window.shared).then(h => h.jsonValue());
+    assert.match(file.name, /^home-gym-backup-\d{4}-\d\d-\d\d\.json$/);
+
+    const to = await account(API);
+    const ctx = await context.browser().newContext({ viewport: { width: 375, height: 667 }, timezoneId: 'Europe/London' });
+    try {
+      const other = await ctx.newPage();
+      await signIn(other, WEB, to, '/history');
+      const up = () => other.locator('input[type=file]').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(file.text) });
+      await up();
+      await other.getByText('Restored 1 workout, plan, movements, templates, body weight, exercise notes and units').waitFor();
+      if (process.env.SHOTS) await other.screenshot({ path: process.env.SHOTS + '/restore.png' });
+      await synced(to);
+      await poll(async () => {
+        const got = await to.api('/api/settings');
+        for (const key of Object.keys(settings)) assert.deepEqual(got[key], settings[key], key);
+      });
+      await up();
+      await other.getByText(/already here/).waitFor();
+      assert.equal((await to.api('/api/history')).length, 1);
+      const [download] = await Promise.all([other.waitForEvent('download'), other.getByText('Back up', { exact: true }).click()]);
+      assert.match(download.suggestedFilename(), /^home-gym-backup-/);
+    } finally {
+      await ctx.close();
+    }
+  },
+
+  'changing the password signs out other devices but not this one': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press', '1×5']) } });
+    const login = password => fetch(API + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: acc.email, password }) }).then(r => r.status);
+    await signIn(page, WEB, acc);
+    await page.getByLabel('Account', { exact: true }).click();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/account.png' });
+    await page.getByText('Change password').click();
+    const fill = async (now, next, again = next) => {
+      const boxes = page.locator('[role=dialog] input[type=password]');
+      await boxes.nth(0).fill(now); await boxes.nth(1).fill(next); await boxes.nth(2).fill(again);
+      await page.getByText('Save password').click();
+    };
+    await fill('password1', 'new-password', 'different-one');
+    await page.getByText('do not match').waitFor();
+    await fill('wrong-one', 'new-password');
+    await page.getByText(/isn.t your current password/).waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/password.png' });
+    await fill('password1', 'new-password');
+    await page.getByText(/Password changed/).waitFor();
+    assert.deepEqual([await login('password1'), await login('new-password')], [401, 200]);
+    assert.deepEqual(await acc.api('/api/history'), { error: 'Please sign in again' });   // the old token
+    // Still signed in here, and still saving.
+    await page.reload();
+    await startTemplate(page, WEB, acc);
+    const c = card(page, 'Bench press');
+    await weights(c).first().fill('80'); await reps(c).first().fill('5'); await ticks(c).first().click();
+    await save(page);
+    const token = await page.evaluate(() => localStorage.getItem('hgw_token'));
+    await poll(async () => {
+      const rows = await fetch(API + '/api/history', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
+      assert.equal(rows.length, 1);
+    });
+  },
+
+  'deleting the account needs the password and leaves nothing behind': async ({ page, API, WEB }) => {
+    const acc = await account(API, { history: [session('Leg day', day(-1), [ex('Squat', 'kg', [[100, 5]])])] });
+    const bystander = await account(API, { history: [session('Leg day', day(-1), [ex('Squat', 'kg', [[100, 5]])])] });
+    await signIn(page, WEB, acc);
+    page.on('dialog', d => d.accept());
+    await page.getByLabel('Account', { exact: true }).click();
+    await page.getByText('Delete account').click();
+    const box = page.locator('[role=dialog] input[type=password]');
+    await box.fill('wrong-one');
+    await page.getByText('Delete my account').click();
+    await page.getByText(/isn.t your current password/).waitFor();
+    assert.equal((await acc.api('/api/history')).length, 1);
+    await box.fill('password1');
+    await page.getByText('Delete my account').click();
+    await page.getByText('Forgot your password?').waitFor();
+    assert.deepEqual(await acc.api('/api/history'), { error: 'Please sign in again' });
+    assert.equal((await bystander.api('/api/history')).length, 1);
+    const again = await fetch(API + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: acc.email, password: 'password1' }) }).then(r => r.json());
+    assert.deepEqual(await fetch(API + '/api/history', { headers: { Authorization: `Bearer ${again.token}` } }).then(r => r.json()), []);
   },
 };

@@ -90,6 +90,12 @@ export const auth = {
   // Same deal as register: hands back a replacement code to be shown first.
   resetPassword: (email, code, password) =>
     request('/api/auth/reset-password', { method: 'POST', body: { email, code, password } }),
+  // Signs out every other device; the new token keeps this one in.
+  async changePassword(currentPassword, password) {
+    const data = await request('/api/auth/change-password', { method: 'POST', body: { currentPassword, password } });
+    authStore.save(data.token, data.user);
+  },
+  deleteAccount: (password) => request('/api/auth/delete-account', { method: 'POST', body: { password } }),
   // Issues a replacement code, invalidating the old one.
   newRecoveryCode: () => request('/api/auth/recovery-code', { method: 'POST' }),
 };

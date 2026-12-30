@@ -4,6 +4,7 @@ import { getExercisesForDay } from '../../data/exercises';
 import { buildMovementMap } from '../../lib/movementLookup';
 import { supersetLabel } from '../../lib/supersets';
 import { programLabel } from '../../lib/fiveThreeOne';
+import { buildBackup, describeRestore, readBackup, saveFile } from '../../lib/backup';
 import { confirmReplaceDraft } from '../../lib/draft';
 import { parseExercise, formatExercise, splitPrescription, setCount as parseSetCount } from '../../lib/prescription';
 import InsightsPanel from '../../components/InsightsPanel/InsightsPanel';
@@ -28,29 +29,10 @@ function entryToExerciseStrings(entry) {
   });
 }
 
-/** Imported rows we can actually show, with every field the app relies on. */
-function readBackup(parsed) {
-  return (Array.isArray(parsed) ? parsed : [])
-    .filter(e => /^\d{4}-\d{2}-\d{2}$/.test(e?.date) && typeof e.name === 'string' && e.name)
-    .map(e => ({
-      id: e.id,
-      date: e.date,
-      name: e.name,
-      dayName: e.dayName || e.name,
-      duration: Number(e.duration) || 0,
-      volume: Number(e.volume) || 0,
-      sets: Number(e.sets) || 0,
-      notes: typeof e.notes === 'string' ? e.notes : '',
-      exercises: (Array.isArray(e.exercises) ? e.exercises : [])
-        .filter(x => typeof x?.name === 'string')
-        .map(x => ({ ...x, sets: Array.isArray(x.sets) ? x.sets.filter(Boolean) : [] })),
-    }));
-}
-
 const sameWorkoutKey = e => [e.date, e.name, e.duration, e.volume, e.sets].join('|');
 
 export default function History() {
-  const { history, importHistory, bodyWeightLog, addBodyWeightEntry, deleteBodyWeightEntry, globalUnit, customMovements,
+  const { history, importHistory, settings, restoreSettings, bodyWeightLog, addBodyWeightEntry, deleteBodyWeightEntry, globalUnit, customMovements,
           updateHistoryEntry, deleteHistoryEntry } = useApp();
   const [activeTab, setActiveTab]       = useState('history');
   const [openEntry, setDetail]          = useState(null);
@@ -108,14 +90,7 @@ export default function History() {
     [selectedEx, history, bodyWeightLog]);
 
   function handleExport() {
-    const data = JSON.stringify(history, null, 2);
-    const blob = new Blob([data], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `workout-history-${todayISO()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    saveFile(`home-gym-backup-${todayISO()}.json`, JSON.stringify(buildBackup(history, settings), null, 2));
   }
 
   async function handleImportFile(e) {
@@ -124,18 +99,18 @@ export default function History() {
     e.target.value = '';
     try {
       const text = await file.text();
-      const entries = readBackup(JSON.parse(text));
+      const { workouts: entries, settings: saved } = readBackup(JSON.parse(text));
       // By id first, so a workout corrected since the backup isn't added again;
       // then by content, for a backup taken from another account.
       const ids  = new Set(history.map(h => h.id));
       const seen = new Set(history.map(sameWorkoutKey));
       const fresh = entries.filter(e => !ids.has(e.id) && !seen.has(sameWorkoutKey(e)));
-      if (entries.length === 0) setImportStatus({ error: 'No workouts found in that file' });
-      else setImportStatus({ count: fresh.length ? importHistory(fresh) : 0 });
+      if (entries.length === 0 && Object.keys(saved).length === 0) setImportStatus({ error: 'Nothing to restore in that file' });
+      else setImportStatus({ message: describeRestore(fresh.length ? importHistory(fresh) : 0, restoreSettings(saved)) });
     } catch {
       setImportStatus({ error: 'Invalid backup file' });
     }
-    setTimeout(() => setImportStatus(null), 4000);
+    setTimeout(() => setImportStatus(null), 6000);
   }
 
   const totalWorkouts = history.length;
@@ -427,11 +402,11 @@ export default function History() {
         <div className={styles.headingRow}>
           <div className={styles.heading}>History</div>
           <div className={styles.backupBtns}>
-            <button className={styles.backupBtn} onClick={handleExport} disabled={history.length === 0}>
-              Export
+            <button className={styles.backupBtn} onClick={handleExport}>
+              Back up
             </button>
             <button className={styles.backupBtn} onClick={() => fileInputRef.current?.click()}>
-              Import
+              Restore
             </button>
             <input
               ref={fileInputRef}
@@ -445,12 +420,7 @@ export default function History() {
 
         {importStatus && (
           <div className={`${styles.importBanner}${importStatus.error ? ' ' + styles.importError : ''}`}>
-            {importStatus.error
-              ? importStatus.error
-              : importStatus.count === 0
-                ? 'All entries already present — nothing imported'
-                : `Imported ${importStatus.count} workout${importStatus.count !== 1 ? 's' : ''}`
-            }
+            {importStatus.error ?? importStatus.message}
           </div>
         )}
 

@@ -138,6 +138,15 @@ export function discardParkedWorkout(clientId) {
   emit();
 }
 
+/** The signed-in user's account is gone, so there's nowhere left to send these. */
+export function forgetMine() {
+  const me = currentUserId();
+  queue  = queue.filter(op => !isMine(op, me));
+  parked = parked.filter(op => !isMine(op, me));
+  persist();
+  emit();
+}
+
 let seq = 0;
 function nextId() {
   seq += 1;
