@@ -125,6 +125,11 @@ templates, unit and rest preferences — hangs off `useApp()`.
   reps ("AMRAP 12min", "5/3/1 set"). Plan names missing from the library
   ("RDL", "Core") are described in `lib/movementLookup.js` — look movements up
   with `buildMovementMap()`, and never rename them, as history is keyed by name.
+- **5/3/1** (`lib/fiveThreeOne.js`) stores only the training maxes someone typed, in
+  `active_plan.program.cycles`; later cycles are derived from logged top sets, so
+  never write a computed one back. Its sets carry `goal`/`pct`/`plus`, and logged
+  exercises carry `program`, which has to survive the draft and the save. The plan
+  has `rotate: true`: sessions run in order from the start date, not by weekday.
 - **Units** resolve through `resolveUnit()`: the movement's own preference, then
   `unit_prefs['*']` (picked for all), then the default (barbell kg, else lb).
 - **Dates** are local calendar days as `'YYYY-MM-DD'`. Use `todayISO()`,

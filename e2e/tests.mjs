@@ -646,4 +646,85 @@ export default {
     await page.locator('button[type="submit"]').click();
     await page.getByText(/Too many attempts. Try again in \d+ minutes/).waitFor();
   },
+
+  '5/3/1 works out the weights and moves them up': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { unit_prefs: { '*': 'kg' } }, history: [session('Legs', day(-3), [ex('Squat', 'kg', [[100, 1]])])] });
+    await signIn(page, WEB, acc, '/plans');
+    await page.locator('[class*="planCard"]', { hasText: 'Wendler' }).click();
+    await page.getByText('Start this plan').click();
+    const go = page.getByText('Generate schedule');
+    assert.equal(await page.getByLabel('Squat max').inputValue(), '100');   // from history
+    assert.ok(await go.isDisabled());
+    for (const [lift, w] of [['Bench press', 80], ['Deadlift', 140], ['OHP', 50]]) await page.getByLabel(`${lift} max`).fill(String(w));
+    await page.getByText('Training max 72.5 kg').waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/531-setup.png' });
+    await go.click();
+    await poll(async () => assert.equal((await acc.api('/api/settings')).active_plan.program.cycles[0].Squat.tm, 90));
+
+    // Put week 3 on today, so one session decides the next cycle.
+    const plan = (await acc.api('/api/settings')).active_plan;
+    const lifts = ['Squat', 'Bench', 'Deadlift', 'OHP'];
+    plan.schedule = [{ date: day(0), dayName: 'Squat', week: 3, done: false, skipped: false },
+      ...lifts.map((dayName, i) => ({ date: day(i + 1), dayName, week: 5, done: false, skipped: false }))];
+    await acc.api('/api/settings', 'PATCH', { active_plan: plan, has_machines: true });
+    await page.goto(WEB + '/');
+    await page.getByText('Cycle 1 · 5/3/1 week').first().waitFor();
+    await page.getByText('Squat — 67.5×5, 77.5×3, 85×1+ kg').waitFor();
+    await page.getByText('Squat — 5×5 at 67.5 kg').waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/531-today.png' });
+    await page.getByText('Start workout').click();
+    const c = card(page, 'Squat').first();
+    const work = c.locator('[class*="setRow"]:not([class*="warmupRow"])');
+    const values = () => work.locator('input[class*="weightInput"]').evaluateAll(els => els.map(e => e.value));
+    assert.deepEqual(await values(), ['67.5', '77.5', '85']);
+    assert.equal(await c.locator('[class*="warmupRow"]').count(), 3);
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/531-workout.png' });
+    await c.getByText('lb', { exact: true }).first().click();
+    assert.deepEqual(await values(), ['150', '170', '185']);
+    assert.equal(await weights(card(page, 'Squat').nth(1)).first().inputValue(), '150', 'both cards for the lift convert');
+    await c.getByText('kg', { exact: true }).first().click();
+    const w = work.locator('button[class*="completeBtn"]'), r = work.locator('input[class*="repsInput"]');
+    await w.nth(0).click(); await w.nth(1).click();
+    assert.deepEqual([await r.nth(0).inputValue(), await r.nth(1).inputValue(), await r.nth(2).inputValue()], ['5', '3', '']);
+    await w.nth(2).click();
+    assert.equal(await c.locator('[class*="rpeBar"]').count(), 2, 'an open-ended set needs its reps');
+    await r.nth(2).fill('4');
+    await w.nth(2).click();
+    await page.waitForTimeout(600);
+    await page.reload();                                       // the programme survives an eviction
+    await page.getByText('Resume', { exact: true }).click();
+    await card(page, 'Squat').first().getByText(/training max 90 kg/).waitFor();
+    await save(page);
+    await synced(acc, 2);
+    await page.locator('[class*="cardName"]').first().click();
+    await page.getByText(/Cycle 1 · 5\/3\/1 week · training max 90 kg/).waitFor();
+
+    // Next cycle: squat up 5 kg, bench untrained so unchanged.
+    await page.locator('nav').getByText('Today', { exact: true }).click();
+    await page.getByText('Training maxes →').click();
+    assert.equal(await page.getByLabel('Squat max').inputValue(), '95');
+    assert.equal(await page.getByLabel('Bench press max').inputValue(), '72.5');
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/531-maxes.png' });
+    await page.getByLabel('Bench press max').fill('80');
+    await page.getByText('Save', { exact: true }).click();
+    await page.locator('[class*="stripChip"]').nth(2).click();
+    await page.getByText('52.5×5, 60×5, 67.5×5+ kg').waitFor();
+    await poll(async () => assert.deepEqual((await acc.api('/api/settings')).active_plan.program.cycles[1], { 'Bench press': { tm: 80, unit: 'kg' } }));
+    await page.locator('[class*="stripChip"]').nth(1).click();
+    await page.getByText('62.5×5, 72.5×5, 80×5+ kg').waitFor();
+  },
+
+  'a 5/3/1 plan from before asks for maxes, and works without': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { active_plan: { ...planToday('Bench'), planId: '531', planName: 'Wendler 5/3/1' } } });
+    await signIn(page, WEB, acc);
+    await page.getByText('Start workout').click();
+    await card(page, 'Bench press').first().getByText('5/3/1 set').waitFor();
+    page.once('dialog', d => d.accept());
+    await page.getByText('✕ Cancel').click();
+    await page.getByText('Set maxes', { exact: true }).click();
+    for (const lift of ['Squat', 'Bench press', 'Deadlift', 'OHP']) await page.getByLabel(`${lift} max`).fill('100');
+    await page.getByText('Save', { exact: true }).click();
+    await page.getByText(/Bench press — 57.5×5, 67.5×5, 77.5×5\+ kg/).waitFor();
+    assert.equal(await page.getByText('Set maxes', { exact: true }).count(), 0);
+  },
 };

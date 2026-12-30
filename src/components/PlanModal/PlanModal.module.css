@@ -12,9 +12,12 @@
 .sheet {
   background: var(--bg-primary);
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  padding: 24px 20px 32px;
+  padding: 24px 20px max(24px, env(safe-area-inset-bottom));
   width: 100%;
   max-width: 680px;
+  max-height: 92dvh;
+  display: flex;
+  flex-direction: column;
 }
 
 .handle {
@@ -23,6 +26,7 @@
   background: var(--border-strong);
   border-radius: var(--radius-pill);
   margin: 0 auto 20px;
+  flex-shrink: 0;
 }
 
 .title {
@@ -42,7 +46,7 @@
   margin-bottom: 16px;
 }
 
-.field label {
+.field > label {
   display: block;
   font-size: 13px;
   font-weight: 500;
@@ -50,7 +54,7 @@
   margin-bottom: 6px;
 }
 
-.field input {
+.field > input {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
@@ -105,4 +109,17 @@
 
 .generate:disabled {
   opacity: 0.45;
+}
+
+.fields {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.hint {
+  margin-bottom: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-secondary);
 }

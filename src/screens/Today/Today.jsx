@@ -9,7 +9,9 @@ import { parseExercise, formatExercise } from '../../lib/prescription';
 import { supersetLabel } from '../../lib/supersets';
 import { buildMovementMap } from '../../lib/movementLookup';
 import { weekStreak, weeklyTotals } from '../../lib/insights';
-import { formatDate, getGreeting, todayISO, localISO } from '../../utils';
+import { applyProgram, cyclePosition, describeSets, is531, programExercises, programLabel, sessionProgram } from '../../lib/fiveThreeOne';
+import TrainingMaxSheet from '../../components/TrainingMaxes/TrainingMaxSheet';
+import { formatDate, getGreeting, todayISO, localISO, resolveUnit } from '../../utils';
 import { loadDraft, clearDraft, confirmReplaceDraft } from '../../lib/draft';
 import styles from './Today.module.css';
 
@@ -47,7 +49,8 @@ const QUICK_STARTS = [
 ];
 
 export default function Today() {
-  const { activePlan, markScheduleEntry, updatePlanDayTemplate, history, theme, setTheme, user, logout, hasMachines, setHasMachines, customMovements } = useApp();
+  const { activePlan, markScheduleEntry, updatePlanDayTemplate, history, theme, setTheme, user, logout, hasMachines, setHasMachines, customMovements, unitPrefs } = useApp();
+  const [maxesOpen, setMaxesOpen] = useState(false);
   const [overlay, setOverlay] = useState(null);
   const [previewEntry, setPreviewEntry] = useState(null);
   const [pendingWorkout, setPendingWorkout] = useState(null);
@@ -132,15 +135,21 @@ export default function Today() {
   }
 
   // `scheduleDate` is the plan session being done, which isn't always today's.
-  function startOverlay(name, dayName, exercises, scheduleDate = null) {
+  function startSession(entry) {
+    const program = sessionProgram(activePlan, history, entry);
+    const exercises = activePlan.isCustom || program ? getSessionExercises(entry) : undefined;
+    startOverlay(entry.dayName, entry.dayName, exercises, entry.date, program);
+  }
+
+  function startOverlay(name, dayName, exercises, scheduleDate = null, program = null) {
     if (!confirmReplaceDraft()) return;
     const isPlanWorkout = scheduleDate !== null;
     setResumable(null);
     setPreviewEntry(null);
     if (hasMachines === null) {
-      setPendingWorkout({ name, dayName, exercises, isPlanWorkout, scheduleDate });
+      setPendingWorkout({ name, dayName, exercises, isPlanWorkout, scheduleDate, program });
     } else {
-      setOverlay({ name, dayName, exercises, isPlanWorkout, scheduleDate });
+      setOverlay({ name, dayName, exercises, isPlanWorkout, scheduleDate, program });
     }
   }
 
@@ -161,8 +170,30 @@ export default function Today() {
   }
 
   function getSessionExercises(entry) {
-    return getTodayExercises(activePlan, entry.dayName);
+    const exercises = getTodayExercises(activePlan, entry.dayName);
+    const program = sessionProgram(activePlan, history, entry);
+    return program ? programExercises(exercises, program) : exercises;
   }
+
+  /** Exercises for display, with 5/3/1 weights worked out. */
+  function previewExercises(entry) {
+    const program = sessionProgram(activePlan, history, entry);
+    return getSessionExercises(entry).map(parseExercise).map(ex => {
+      const unit = resolveUnit(ex.name, unitPrefs);
+      const planned = applyProgram(ex, program, unit);
+      return { ...planned, prescription: describeSets(planned, unit) };
+    });
+  }
+
+  const planWeekLabel = entry => {
+    const program = sessionProgram(activePlan, history, entry);
+    return program ? programLabel(program) : `Week ${entry.week}`;
+  };
+
+  // Training maxes are for the cycle being trained: the next session's.
+  const maxesCycle = is531(activePlan)
+    ? cyclePosition((activePlan.schedule.find(e => e.date >= today && !e.done && !e.skipped) ?? activePlan.schedule.at(-1))?.week ?? 1).cycle
+    : null;
 
   return (
     <>
@@ -263,29 +294,42 @@ export default function Today() {
             <div className={styles.planTrack}>
               <div className={styles.planFill} style={{ width: `${progressPct}%` }} />
             </div>
+            {is531(activePlan) && activePlan.program && (
+              <button className={styles.maxesBtn} onClick={() => setMaxesOpen(true)}>Training maxes →</button>
+            )}
+          </div>
+        )}
+
+        {is531(activePlan) && !activePlan.program && (
+          <div className={`${styles.card} ${styles.cardAmber}`}>
+            <div className={styles.cardTitle}>Set your one-rep maxes</div>
+            <div className={styles.cardMeta}>5/3/1 can now work out every weight for you.</div>
+            <div className={styles.actions}>
+              <button className={styles.btnPrimary} onClick={() => setMaxesOpen(true)}>Set maxes</button>
+            </div>
           </div>
         )}
 
         {/* ── Today: scheduled & pending ───────────────────────────────────── */}
         {activePlan && todayEntry && !todayEntry.done && !todayEntry.skipped && (() => {
-          const exercises = getSessionExercises(todayEntry);
+          const exercises = previewExercises(todayEntry);
           const preview = exercises.slice(0, 3);
           const more = exercises.length - 3;
           return (
             <div className={`${styles.card} ${styles.cardPurple}`}>
               <div className={styles.scheduledLabel}>SCHEDULED TODAY</div>
               <div className={styles.cardTitle}>{todayEntry.dayName}</div>
-              <div className={styles.cardMeta}>{exercises.length} exercises · Week {todayEntry.week}</div>
+              <div className={styles.cardMeta}>{exercises.length} exercises · {planWeekLabel(todayEntry)}</div>
               <ul className={styles.exerciseList}>
                 {preview.map((ex, i) => (
-                  <li key={i} className={styles.exerciseItem}>{parseExercise(ex).name}</li>
+                  <li key={i} className={styles.exerciseItem}>{ex.name}{ex.program ? ` — ${ex.prescription}` : ''}</li>
                 ))}
                 {more > 0 && <li className={styles.more}>+{more} more</li>}
               </ul>
               <div className={styles.actions}>
                 <button
                   className={styles.btnPrimary}
-                  onClick={() => startOverlay(todayEntry.dayName, todayEntry.dayName, activePlan?.isCustom ? exercises : undefined, todayEntry.date)}
+                  onClick={() => startSession(todayEntry)}
                 >
                   Start workout
                 </button>
@@ -369,7 +413,7 @@ export default function Today() {
 
             {/* Session preview card (shown when a strip item is tapped) */}
             {previewEntry && (() => {
-              const exercises = getSessionExercises(previewEntry);
+              const exercises = previewExercises(previewEntry);
               const isToday = previewEntry.date === today;
               const isPast = previewEntry.date < today;
               const canStart = !previewEntry.done && !previewEntry.skipped;
@@ -379,7 +423,7 @@ export default function Today() {
                     <div>
                       <div className={styles.previewName}>{previewEntry.dayName}</div>
                       <div className={styles.previewMeta}>
-                        {formatDate(previewEntry.date)} · Week {previewEntry.week} · {exercises.length} exercises
+                        {formatDate(previewEntry.date)} · {planWeekLabel(previewEntry)} · {exercises.length} exercises
                       </div>
                     </div>
                     <button className={styles.previewClose} onClick={() => setPreviewEntry(null)}>✕</button>
@@ -387,7 +431,7 @@ export default function Today() {
                   {previewEntry.done && <div className={styles.previewStatus + ' ' + styles.previewStatusDone}>Completed</div>}
                   {previewEntry.skipped && <div className={styles.previewStatus + ' ' + styles.previewStatusSkipped}>Skipped</div>}
                   <ul className={styles.previewExList}>
-                    {exercises.map(parseExercise).map((ex, i, all) => (
+                    {exercises.map((ex, i, all) => (
                       <li key={i} className={styles.previewEx}>
                         <span>
                           {supersetLabel(all, i) && <span className={styles.supersetTag}>{supersetLabel(all, i)}</span>}
@@ -400,7 +444,7 @@ export default function Today() {
                   {canStart && (
                     <button
                       className={styles.previewStartBtn}
-                      onClick={() => startOverlay(previewEntry.dayName, previewEntry.dayName, activePlan?.isCustom ? exercises : undefined, previewEntry.date)}
+                      onClick={() => startSession(previewEntry)}
                     >
                       {isToday ? 'Start workout' : isPast ? 'Do it now' : 'Start early'}
                     </button>
@@ -450,6 +494,8 @@ export default function Today() {
         </div>
       </div>
 
+      {maxesOpen && <TrainingMaxSheet cycle={maxesCycle} onClose={() => setMaxesOpen(false)} />}
+
       {pendingWorkout && <MachinePrompt onAnswer={handleMachineAnswer} />}
 
       {recoveryOpen && (
@@ -467,6 +513,7 @@ export default function Today() {
           isPlanWorkout={!!overlay.isPlanWorkout}
           scheduleDate={overlay.scheduleDate}
           hasMachines={hasMachines !== false}
+          program={overlay.program}
           draft={overlay.draft}
           onComplete={(exerciseStrings, dayName) => {
             if (overlay.isPlanWorkout && activePlan?.isCustom && dayName) {

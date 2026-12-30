@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { getExercisesForDay } from '../../data/exercises';
 import { buildMovementMap } from '../../lib/movementLookup';
 import { supersetLabel } from '../../lib/supersets';
+import { programLabel } from '../../lib/fiveThreeOne';
 import { confirmReplaceDraft } from '../../lib/draft';
 import { parseExercise, formatExercise, splitPrescription, setCount as parseSetCount } from '../../lib/prescription';
 import InsightsPanel from '../../components/InsightsPanel/InsightsPanel';
@@ -296,6 +297,7 @@ export default function History() {
                       <div className={styles.exName}>
                         {supersetLabel(shown.exercises, i) && <span className={styles.supersetTag}>{supersetLabel(shown.exercises, i)}</span>}
                         {ex.name}
+                        {ex.program && <div className={styles.exPrescription}>{ex.program.kind === 'fsl' ? 'Back-off sets' : `${programLabel(ex.program)} · training max ${ex.program.tm} ${ex.program.unit}`}</div>}
                       </div>
                       <span className={styles.setBadge}>{doneSets.length}/{ex.sets.length} sets</span>
                     </div>

@@ -1070,3 +1070,9 @@
   font-size: 14px;
   font-weight: 600;
 }
+
+.topSetHint {
+  margin-top: 4px;
+  color: var(--brand-text);
+  font-weight: 600;
+}

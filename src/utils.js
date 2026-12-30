@@ -61,6 +61,22 @@ export function generateSchedule(plan, startDateStr) {
   const monday = new Date(start);
   monday.setDate(start.getDate() + (dow === 0 ? -6 : 1 - dow));
 
+  // A rotation starts with its first session whatever the weekday, and counts a
+  // week as one full turn; anything else skips what's left of the first week.
+  if (plan.rotate) {
+    const turn = plan.dayNames.length;
+    for (let week = 0; schedule.length < plan.weeks * turn; week++) {
+      for (const dayOffset of plan.schedule) {
+        const d = new Date(monday);
+        d.setDate(monday.getDate() + week * 7 + dayOffset);
+        const n = schedule.length;
+        if (d < start || n >= plan.weeks * turn) continue;
+        schedule.push({ date: localISO(d), dayName: plan.dayNames[n % turn], week: Math.floor(n / turn) + 1, skipped: false, done: false });
+      }
+    }
+    return schedule;
+  }
+
   for (let week = 0; week < plan.weeks; week++) {
     plan.schedule.forEach((dayOffset, idx) => {
       const d = new Date(monday);

@@ -23,7 +23,7 @@ export const EXERCISE_MAP = {
   'Arms':      ['Barbell curl — 4×10-12','Hammer curl — 3×12','Preacher curl — 3×12','Tricep pushdown — 4×10-12','Skull crusher — 3×10','Dips — 3×12'],
   'Squat':     ['Squat — 5/3/1 set','Squat — 5×FSL','Leg press — 5×10','Leg curl — 5×10','Abs — 5×10'],
   'Bench':     ['Bench press — 5/3/1 set','Bench press — 5×FSL','DB press — 5×10','Tricep work — 5×10','Lateral raise — 5×10'],
-  'Deadlift':  ['Deadlift — 5/3/1 set','Romanian DL — 5×10','Leg press — 5×10','Good morning — 5×10','Abs — 5×10'],
+  'Deadlift':  ['Deadlift — 5/3/1 set','Deadlift — 5×FSL','Leg press — 5×10','Good morning — 5×10','Abs — 5×10'],
   'OHP':       ['OHP — 5/3/1 set','OHP — 5×FSL','DB row — 5×10','Lat pulldown — 5×10','Curl — 5×10'],
   'Workout A': ['Squat — 3×5','Bench press — 3×5','Deadlift — 1×5'],
   'Workout B': ['Squat — 3×5','OHP — 3×5','Deadlift — 1×5'],

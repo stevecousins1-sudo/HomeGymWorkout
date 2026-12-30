@@ -9,6 +9,7 @@ import { buildMovementMap, needsWeight } from '../src/lib/movementLookup';
 import { buildRecords, e1rm, setVolumeLb, progressSeries, analyseTrend, setStats, recordBroken, entryVolumeLb, exerciseVolumeLb, usesBodyWeight, bodyWeightLbOn } from '../src/lib/strength';
 import { getProgression, parseRepRange } from '../src/lib/progression';
 import { holdSeconds, isHold, holdPrescription, isTimedExercise, formatSeconds } from '../src/lib/holds';
+import { applyProgram, convertSetWeight, cyclePosition, describeSets, estimatedMax, programExercises, repsToBeat, sessionProgram, trainingMax } from '../src/lib/fiveThreeOne';
 import { calcPlates } from '../src/lib/plates';
 import { generateSchedule, addDaysISO, resolveUnit, formatVolume, repairShiftedSchedule } from '../src/utils';
 import { EXERCISE_MAP, getExercisesForDay } from '../src/data/exercises';
@@ -267,4 +268,81 @@ describe('bodyweight progress', () => {
   });
   it('keeps suggesting reps past the top of the range', () =>
     expect(getProgression({ exName: 'Push-up', prescription: '3×8-10', unit: 'lb', history: [entry('2026-01-05', 'Push-up', [['', 10]])] }).reps).toBe(11));
+});
+
+describe('5/3/1', () => {
+  const plan = { planId: '531', program: { run: 7, cycles: { 0: { Squat: { tm: 100, unit: 'kg' }, 'Bench press': { tm: 150, unit: 'lb' } } } } };
+  const build = (planWeek, prescription = '5/3/1 set', unit = 'kg', name = 'Squat') =>
+    applyProgram({ name, prescription, sets: [], warmupSets: [] }, sessionProgram(plan, [], { dayName: name === 'Squat' ? 'Squat' : 'Bench', week: planWeek }), unit);
+  const row = ex => ex.sets.map(s => `${s.weight}x${s.goal}${s.plus ? '+' : ''}`).join(' ');
+  /** A logged top set: week 0-2 of a cycle. */
+  const log = (cycle, week, reps, { tm = 100, weight, run = 7 } = {}) => {
+    const [pct, goal] = [[85, 5], [90, 3], [95, 1]][week];
+    return { date: `2026-0${cycle + 1}-0${week + 1}`, exercises: [{ name: 'Squat', unit: 'kg', program: { run, lift: 'Squat', kind: 'main', cycle, week, tm, unit: 'kg' },
+      sets: [{ weight: String(weight ?? tm * pct / 100), reps: String(reps), done: true, pct, goal: String(goal), plus: true }] }] };
+  };
+  const next = history => trainingMax(plan, history, 'Squat', 1);
+
+  it('has the right percentages each week', () => {
+    expect([1, 2, 3, 4].map(w => row(build(w)))).toEqual(['65x5 75x5 85x5+', '70x3 80x3 90x3+', '75x5 85x3 95x1+', '40x5 50x5 60x5']);
+    expect(row(build(5))).toBe('65x5 75x5 85x5+');
+    expect(row(build(2, '5×FSL'))).toBe('70x5 70x5 70x5 70x5 70x5');
+    expect(build(1).warmupSets.map(s => `${s.weight}x${s.reps}`)).toEqual(['40x5', '50x5', '60x3']);
+    expect(build(4).warmupSets).toEqual([]);
+  });
+  it('rounds to loadable plates, in either unit, never under the bar', () => {
+    expect(row(build(1, '5/3/1 set', 'lb', 'Bench press'))).toBe('100x5 115x5 130x5+');
+    expect(row(build(1, '5/3/1 set', 'kg', 'Bench press'))).toBe('45x5 50x5 57.5x5+');
+    const light = applyProgram({ name: 'OHP', prescription: '5/3/1 set' }, { lift: 'OHP', cycle: 0, week: 0, tm: 25, unit: 'kg' }, 'kg');
+    expect(light.sets.map(s => s.weight)).toEqual(['20', '20', '22.5']);
+    expect(light.warmupSets).toHaveLength(1);
+    expect(convertSetWeight({ weight: '70', pct: 65, done: false }, 'kg', 'lb')).toBe('155');
+  });
+  it('leaves other exercises alone, and cuts work on a deload', () => {
+    expect(build(1, '5×10', 'kg').sets).toEqual([]);
+    expect(programExercises(EXERCISE_MAP.Squat, { week: 3 })).toEqual(['Squat — 5/3/1 set', 'Leg press — 3×10', 'Leg curl — 3×10', 'Abs — 3×10']);
+    expect(programExercises(EXERCISE_MAP.Squat, { week: 0 })).toBe(EXERCISE_MAP.Squat);
+  });
+  it('adds weight after a good cycle, holds an unfinished one, backs off a missed one', () => {
+    expect(next([log(0, 0, 8), log(0, 1, 5), log(0, 2, 3)])).toMatchObject({ tm: 105, change: 'up' });
+    expect(next([log(0, 2, 1)])).toMatchObject({ tm: 105 });
+    expect(next([log(0, 0, 8)])).toMatchObject({ tm: 100, change: 'hold' });
+    expect(next([])).toMatchObject({ tm: 100, change: 'hold' });
+    expect(next([log(0, 0, 8), log(0, 1, 2), log(0, 2, 1)])).toMatchObject({ tm: 90, change: 'down' });
+    expect(next([log(0, 2, 5, { weight: 80 })])).toMatchObject({ tm: 100, change: 'hold' });
+    expect(next([log(0, 2, 3, { run: 6 })])).toMatchObject({ tm: 100 });
+  });
+  it('carries on from cycle to cycle, and from a max typed in later', () => {
+    const h = [log(0, 2, 3), log(1, 2, 3, { tm: 105 })];
+    expect(trainingMax(plan, h, 'Squat', 2).tm).toBe(110);
+    const edited = { ...plan, program: { run: 7, cycles: { ...plan.program.cycles, 1: { Squat: { tm: 95, unit: 'kg' } } } } };
+    expect(trainingMax(edited, h, 'Squat', 1)).toMatchObject({ tm: 95, change: 'set' });
+    expect(trainingMax(edited, [], 'Squat', 2).tm).toBe(95);
+  });
+  it('does not move the weights once a cycle has begun', () =>
+    expect(next([log(1, 0, 5, { tm: 100 }), log(0, 2, 3)]).tm).toBe(100));
+  it('works for a plan set up part-way through', () => {
+    const late = { planId: '531', program: { run: 1, cycles: { 2: { Squat: { tm: 100, unit: 'kg' } } } } };
+    expect([0, 2, 3].map(c => trainingMax(late, [], 'Squat', c).tm)).toEqual([100, 100, 100]);
+    expect(sessionProgram({ planId: '531' }, [], { dayName: 'Squat', week: 1 })).toBeNull();
+  });
+  it('positions, estimates and describes', () => {
+    expect([1, 4, 5, 16].map(cyclePosition)).toEqual([{ cycle: 0, week: 0 }, { cycle: 0, week: 3 }, { cycle: 1, week: 0 }, { cycle: 3, week: 3 }]);
+    expect(estimatedMax([entry('2026-01-01', 'Squat', [[100, 1]], 'kg')], 'Squat', 'kg')).toMatchObject({ max: 100, from: '100 kg × 1' });
+    expect(estimatedMax([], 'Squat', 'kg')).toBeNull();
+    expect(describeSets(build(1), 'kg')).toBe('65×5, 75×5, 85×5+ kg');
+    const n = repsToBeat(85, 'lb', e1rm(80, 8));
+    expect(e1rm(85, n)).toBeGreaterThan(e1rm(80, 8));
+    expect(e1rm(85, n - 1)).toBeLessThanOrEqual(e1rm(80, 8));
+  });
+  it('starts the rotation at squats whatever the weekday, with whole weeks', () => {
+    const def = PLANS.find(p => p.id === '531');
+    for (const start of ['2026-03-02', '2026-03-04', '2026-03-08']) {
+      const s = generateSchedule(def, start);
+      expect(s).toHaveLength(64);
+      expect(s.slice(0, 5).map(e => `${e.dayName}${e.week}`)).toEqual(['Squat1', 'Bench1', 'Deadlift1', 'OHP1', 'Squat2']);
+      expect(s[0].date >= start).toBe(true);
+      expect(new Set(s.map(e => e.date)).size).toBe(64);
+    }
+  });
 });

@@ -15,6 +15,7 @@ import { getProgression, ACTION_ICON } from '../../lib/progression';
 import { parseExercise, formatExercise, setCount, splitPrescription } from '../../lib/prescription';
 import { buildMovementMap, needsWeight } from '../../lib/movementLookup';
 import { groupOf, link, move, nextInRound, supersetLabel, tidy, unlink } from '../../lib/supersets';
+import { applyProgram, convertSetWeight, programLabel, repsToBeat } from '../../lib/fiveThreeOne';
 import { warmupSets as rampSets, topWeight } from '../../lib/warmup';
 import { bodyWeightLbOn, buildRecords, cleanDrops, exerciseVolumeLb, hasDoneSet, lastPerformed, recordBroken, setStats } from '../../lib/strength';
 import { DEFAULT_HOLD_SECONDS, formatSeconds, holdPrescription, holdSeconds, isHold, isTimedExercise } from '../../lib/holds';
@@ -54,11 +55,11 @@ function newExercise(name, prescription, movement, superset) {
   };
 }
 
-function buildExercises(dayNameOrList, getMovement) {
+function buildExercises(dayNameOrList, getMovement, program, unitPrefs) {
   const rawList = Array.isArray(dayNameOrList) ? dayNameOrList : getExercisesForDay(dayNameOrList);
   return tidy(rawList.map(str => {
     const { name, prescription, superset } = parseExercise(str);
-    return newExercise(name, prescription, getMovement(name), superset);
+    return applyProgram(newExercise(name, prescription, getMovement(name), superset), program, resolveUnit(name, unitPrefs));
   }));
 }
 
@@ -66,7 +67,7 @@ function getExerciseHistory(exName, history, limit = 4) {
   return history.filter(h => h.exercises?.some(e => e.name === exName && hasDoneSet(e))).slice(0, limit);
 }
 
-export default function WorkoutOverlay({ workoutName, dayName, exercises: exercisesProp, isPlanWorkout, scheduleDate = null, hasMachines = true, draft = null, onComplete, onClose }) {
+export default function WorkoutOverlay({ workoutName, dayName, exercises: exercisesProp, isPlanWorkout, scheduleDate = null, hasMachines = true, draft = null, program = null, onComplete, onClose }) {
   const { addHistory, markScheduleEntry, unitPrefs, setUnitPref,
           restPrefs, setRestPref, history, customMovements, addCustomMovement, bodyWeightLog } = useApp();
   const navigate = useNavigate();
@@ -88,12 +89,12 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     if (!_paddedStrings.current) {
       let raw = exercisesProp ?? getExercisesForDay(dayName);
       if (!hasMachines) raw = applyMachineSubs(raw);
-      _paddedStrings.current = isPlanWorkout ? padToMinDuration(raw, { customMovements }) : raw;
+      _paddedStrings.current = isPlanWorkout && !program ? padToMinDuration(raw, { customMovements }) : raw;
     }
     return _paddedStrings.current;
   }
 
-  const initList = () => buildExercises(getPaddedStrings(), getMovement);
+  const initList = () => buildExercises(getPaddedStrings(), getMovement, program, unitPrefs);
 
   const [exercises, setExercises]         = useState(() => draft?.exercises ?? initList());
   const [units, setUnits]                 = useState(() => draft?.units ??
@@ -204,7 +205,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     if (oldUnit === newUnit) return;
     const convert = s => ({
       ...s,
-      weight: convertWeight(s.weight, oldUnit, newUnit),
+      weight: convertSetWeight(s, oldUnit, newUnit),
       ...(s.drops && { drops: s.drops.map(d => ({ ...d, weight: convertWeight(d.weight, oldUnit, newUnit) })) }),
     });
     setExercises(prev => prev.map(ex =>
@@ -235,6 +236,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
         ...ex,
         sets: ex.sets.map((s, si) => {
           if (si === setIdx) return { ...s, [field]: value };
+          // Programmed sets each have their own rep goal, so one isn't copied to the next.
+          if (field === 'reps' && s.goal) return s;
           if (si > setIdx && !s.done && (!s[field] || s[field] === prevValue)) return { ...s, [field]: value };
           return s;
         }),
@@ -248,6 +251,9 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
    * its final set.
    */
   function lastSet(ex, setIdx) {
+    // A programme says what to do; last week's numbers would only mislead.
+    const { goal } = ex.sets[setIdx] ?? {};
+    if (goal) return { weight: '', reps: goal, drops: [] };
     const last = lastPerformed(ex.name, history);
     const s = last?.sets[setIdx] ?? last?.sets.at(-1);
     if (!s) return null;
@@ -298,6 +304,12 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   function toggleDone(exIdx, setIdx, held) {
     const ex  = exercises[exIdx];
     let set = ex.sets[setIdx];
+    // "As many as you can" has no number to assume.
+    if (!set.done && set.plus && !set.reps) {
+      setFlashSet(`${exIdx}-${setIdx}`);
+      setTimeout(() => setFlashSet(null), 700);
+      return;
+    }
     if (!set.done) {
       // Ticking a blank set logs the numbers it's showing: same as last time,
       // or the plan's target when that's a single figure.
@@ -361,7 +373,11 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   }
 
   function addSet(exIdx) {
-    setExercises(prev => prev.map((ex, i) => i !== exIdx ? ex : { ...ex, sets: [...ex.sets, makeSet()] }));
+    setExercises(prev => prev.map((ex, i) => {
+      if (i !== exIdx) return ex;
+      const { weight, goal, pct } = ex.sets.at(-1);
+      return { ...ex, sets: [...ex.sets, { ...makeSet(), ...(pct && { weight, goal, pct }) }] };
+    }));
   }
 
   function updateRPE(exIdx, setIdx, rpe) {
@@ -424,6 +440,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   }
 
   function getSuggestion(ex, unit) {
+    if (ex.program) return null;
     return getProgression({
       exName: ex.name,
       prescription: ex.prescription,
@@ -614,11 +631,12 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     }
     const exerciseData = exercises.map(ex => ({
       name: ex.name, unit: units[ex.name], prescription: ex.prescription, timed: isTimedExercise(ex),
+      ...(ex.program && { program: ex.program }),
       ...(ex.superset && { superset: ex.superset }),
       // RPE is what lets the next session autoregulate — it has to survive the save.
       sets: ex.sets.map(s => {
         const drops = cleanDrops(s.drops);
-        return { weight: s.weight, reps: s.reps, done: s.done, rpe: s.rpe, ...(drops.length > 0 && { drops }) };
+        return { weight: s.weight, reps: s.reps, done: s.done, rpe: s.rpe, ...(s.goal && { goal: s.goal, pct: s.pct, plus: s.plus }), ...(drops.length > 0 && { drops }) };
       }),
       warmupSets: (ex.warmupSets ?? []).map(s => ({ weight: s.weight, reps: s.reps, done: s.done })),
     }));
@@ -780,6 +798,26 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     setCreatingExercise(false);
   }
 
+  // ── 5/3/1 ────────────────────────────────────────────────────────────────────
+  function renderProgram(ex) {
+    const { program: p } = ex;
+    if (p.kind === 'fsl') return <div className={styles.exercisePrescription}>5×5, back at your first weight</div>;
+    const unit = units[ex.name];
+    const top  = ex.sets.find(s => s.plus);
+    const beat = top && repsToBeat(top.weight, unit, prsByExercise[ex.name]?.e1rm);
+    return (
+      <div className={styles.exercisePrescription}>
+        {programLabel(p)} · training max {convertWeight(String(p.tm), p.unit, unit)} {unit}
+        {top && !top.done && (
+          <div className={styles.topSetHint}>
+            Last set: {top.goal} or more.
+            {beat > Number(top.goal) && beat <= 15 ? ` ${beat} beats your best.` : ''}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // ── Set row renderer ─────────────────────────────────────────────────────────
   function renderSetRow(exIdx, setIdx, set, isWarmup) {
     const ex     = exercises[exIdx];
@@ -829,7 +867,8 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
           >
             <div className={styles.setLabelCol}>
               <span className={`${styles.setLabel}${isWarmup ? ' ' + styles.warmupLabel : ''}`}>{label}</span>
-              {!isWarmup && (lastW || bodyweight) && last?.reps && (
+              {set.pct && <span className={styles.lastHint}>{set.pct}%</span>}
+              {!isWarmup && !set.pct && (lastW || bodyweight) && last?.reps && (
                 <span className={styles.lastHint}>{timed ? formatSeconds(last.reps) : `${lastW ? `${lastW} ${unit}` : 'BW'} × ${last.reps}`}</span>
               )}
             </div>
@@ -848,7 +887,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
               className={styles.repsInput}
               type="number" inputMode="numeric"
               aria-label={`${label} ${timed ? 'seconds' : 'reps'}`}
-              placeholder={last?.reps || (timed && holdSeconds(target)) || target || '—'}
+              placeholder={(set.plus && `${set.goal}+`) || last?.reps || (timed && holdSeconds(target)) || target || '—'}
               value={set.reps}
               onChange={e => onUpdate(exIdx, setIdx, 'reps', e.target.value)}
             />
@@ -1048,7 +1087,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                   <div className={styles.exerciseTitleInfo}>
                     {ssLabel && <span className={styles.supersetTag}>{ssLabel}</span>}
                     <div className={styles.exerciseName}>{ex.name}</div>
-                    {!collapsedMode && ex.prescription && <div className={styles.exercisePrescription}>{ex.prescription}</div>}
+                    {!collapsedMode && (ex.program ? renderProgram(ex) : ex.prescription && <div className={styles.exercisePrescription}>{ex.prescription}</div>)}
                     {!collapsedMode && (() => {
                       const sug = getSuggestion(ex, units[ex.name]);
                       if (!sug) return null;

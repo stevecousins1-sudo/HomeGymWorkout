@@ -55,6 +55,14 @@ function entryToRecord(entry) {
   };
 }
 
+/** `run` ties logged sessions to this time through the plan, not an earlier one. */
+function withMaxes(program, cycle, maxes) {
+  return {
+    run: program?.run ?? Date.now(),
+    cycles: { ...program?.cycles, [cycle]: { ...program?.cycles?.[cycle], ...maxes } },
+  };
+}
+
 const newestFirst = (a, b) => b.date.localeCompare(a.date);
 
 let clientSeq = 0;
@@ -288,6 +296,13 @@ export function AppProvider({ children }) {
     },
   }), [change]);
 
+  /** 5/3/1 training maxes typed in for a cycle: { lift: { tm, unit } }. */
+  const setTrainingMaxes = useCallback((cycle, maxes) => change(s => s.active_plan && {
+    active_plan: { ...s.active_plan, program: withMaxes(s.active_plan.program, cycle, maxes) },
+    // The lifts should come up in the unit their maxes were given in.
+    unit_prefs: { ...s.unit_prefs, ...Object.fromEntries(Object.entries(maxes).map(([lift, m]) => [lift, m.unit])) },
+  }), [change]);
+
   const markScheduleEntry = useCallback((date, field, value) => change(s => s.active_plan && {
     active_plan: {
       ...s.active_plan,
@@ -439,6 +454,7 @@ export function AppProvider({ children }) {
       setGlobalUnit,
       setRestPref,
       markScheduleEntry,
+      setTrainingMaxes,
       hasMachines: settings.has_machines,
       setHasMachines,
       retryLoad: loadUserData,
