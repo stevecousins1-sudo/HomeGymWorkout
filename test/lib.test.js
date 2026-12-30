@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { setCount, splitPrescription, parseExercise } from '../src/lib/prescription';
-import { tidy, link, unlink, move, groupOf, supersetLabel, nextInRound } from '../src/lib/supersets';
+import { describeMove, earliestMove, missedSessions, movePlan } from '../src/lib/planShift';
+import { tidy, split, link, unlink, move, groupOf, supersetLabel, nextInRound } from '../src/lib/supersets';
 import { formatExercise } from '../src/lib/prescription';
 import { padToMinDuration } from '../src/lib/workoutPadder';
 import { warmupSets } from '../src/lib/warmup';
@@ -344,5 +345,56 @@ describe('5/3/1', () => {
       expect(s[0].date >= start).toBe(true);
       expect(new Set(s.map(e => e.date)).size).toBe(64);
     }
+  });
+});
+
+describe('moving a plan', () => {
+  const def = PLANS.find(p => p.id === '531');          // Mon Tue Thu Fri
+  const make = (...done) => {
+    const schedule = generateSchedule(def, '2026-03-02');
+    return { startDate: '2026-03-02', schedule: schedule.map((e, i) => ({ ...e, done: done.includes(i) })) };
+  };
+  const brief = p => p.schedule.map(e => `${e.dayName}${e.week}`);
+
+  it('finds only what was missed since the last session', () => {
+    expect(missedSessions(make(0, 1), '2026-03-10').map(e => e.date)).toEqual(['2026-03-05', '2026-03-06', '2026-03-09']);
+    expect(missedSessions(make(0, 2, 3), '2026-03-07')).toEqual([]);
+    expect(missedSessions(make(0), '2026-03-03')).toEqual([]);       // today isn't missed yet
+    expect(missedSessions(make(2), '2026-03-05')).toEqual([]);       // today's done
+    expect(missedSessions(null, '2026-03-05')).toEqual([]);
+  });
+  it('keeps the order, the training days and every session', () => {
+    const plan = make(0, 1), moved = movePlan(plan, '2026-03-05', '2026-03-11');   // a Wednesday
+    expect(brief(moved)).toEqual(brief(plan));
+    expect(moved.schedule.slice(0, 5).map(e => e.date)).toEqual(['2026-03-02', '2026-03-03', '2026-03-12', '2026-03-13', '2026-03-16']);
+    expect(new Set(moved.schedule.map(e => e.date)).size).toBe(64);
+    expect(new Set(moved.schedule.map(e => new Date(e.date + 'T00:00:00').getDay()))).toEqual(new Set([1, 2, 4, 5]));
+  });
+  it('works across a clock change', () => {
+    const dates = movePlan(make(), '2026-03-02', '2026-03-27').schedule.slice(0, 4).map(e => e.date);
+    expect(dates).toEqual(['2026-03-27', '2026-03-30', '2026-03-31', '2026-04-02']);
+  });
+  it('never lands on a session that stays put', () => {
+    const plan = make(0, 5);                                         // done early: Tue 10th
+    const moved = movePlan(plan, '2026-03-03', '2026-03-09');
+    expect(moved.schedule.filter(e => e.date === '2026-03-10')).toEqual([plan.schedule[5]]);
+    expect(moved.schedule).toHaveLength(64);
+    expect(earliestMove(make(), '2026-03-06', '2026-03-03')).toBe('2026-03-06');
+    expect(earliestMove(make(), '2026-03-03', '2026-03-03')).toBe('2026-03-03');
+  });
+  it('describes the move, and is not undone by the date repair', () => {
+    const d = describeMove(make(0), '2026-03-03', '2026-03-09');
+    expect([d.count, d.first.date, d.first.dayName]).toEqual([63, '2026-03-09', 'Bench']);
+    const shifted = { ...make(), schedule: make().schedule.map(e => ({ ...e, date: addDaysISO(e.date, -1) })) };
+    expect(repairShiftedSchedule(shifted, def)).not.toBe(shifted);
+    const moved = { ...shifted, moved: true };
+    expect(repairShiftedSchedule(moved, def)).toBe(moved);
+  });
+  it('splits a superset without moving anything', () => {
+    const four = tidy(['a', 'b', 'c', 'd'].map(name => ({ name, superset: 'A' })));
+    const show = l => l.map(e => e.name + (e.superset ?? '-')).join(' ');
+    expect(show(split(four, 1))).toBe('aA bA cB dB');
+    expect(show(split(four, 0))).toBe('a- bA cA dA');
+    expect(show(split(tidy(four.slice(0, 2)), 0))).toBe('a- b-');
   });
 });

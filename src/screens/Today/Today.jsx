@@ -10,6 +10,7 @@ import { supersetLabel } from '../../lib/supersets';
 import { buildMovementMap } from '../../lib/movementLookup';
 import { weekStreak, weeklyTotals } from '../../lib/insights';
 import { applyProgram, cyclePosition, describeSets, is531, programExercises, programLabel, sessionProgram } from '../../lib/fiveThreeOne';
+import { describeMove, earliestMove, missedSessions } from '../../lib/planShift';
 import TrainingMaxSheet from '../../components/TrainingMaxes/TrainingMaxSheet';
 import { formatDate, getGreeting, todayISO, localISO, resolveUnit } from '../../utils';
 import { loadDraft, clearDraft, confirmReplaceDraft } from '../../lib/draft';
@@ -49,7 +50,9 @@ const QUICK_STARTS = [
 ];
 
 export default function Today() {
-  const { activePlan, markScheduleEntry, updatePlanDayTemplate, history, theme, setTheme, user, logout, hasMachines, setHasMachines, customMovements, unitPrefs } = useApp();
+  const { activePlan, markScheduleEntry, updatePlanDayTemplate, history, theme, setTheme, user, logout, hasMachines, setHasMachines, customMovements, unitPrefs, shiftPlan } = useApp();
+  // Start date being picked for a move of the previewed session and those after.
+  const [moveTo, setMoveTo] = useState(null);
   const [maxesOpen, setMaxesOpen] = useState(false);
   const [overlay, setOverlay] = useState(null);
   const [previewEntry, setPreviewEntry] = useState(null);
@@ -162,11 +165,22 @@ export default function Today() {
   }
 
   function handleStripTap(entry) {
+    setMoveTo(null);
     if (previewEntry?.date === entry.date) {
       setPreviewEntry(null);
     } else {
       setPreviewEntry(entry);
     }
+  }
+
+  // A workout in progress ticks its session off by date, so leave the dates be.
+  const canMove = !resumable?.isPlanWorkout;
+  const missed  = canMove ? missedSessions(activePlan, today) : [];
+
+  function movePreviewed() {
+    shiftPlan(previewEntry.date, moveTo);
+    setMoveTo(null);
+    setPreviewEntry(null);
   }
 
   function getSessionExercises(entry) {
@@ -310,6 +324,28 @@ export default function Today() {
           </div>
         )}
 
+        {/* ── Missed sessions ─────────────────────────────────────────────── */}
+        {missed.length > 0 && (() => {
+          const { first, last } = describeMove(activePlan, missed[0].date, today);
+          return (
+            <div className={`${styles.card} ${styles.cardAmber}`}>
+              <div className={styles.cardTitle}>
+                {missed.length === 1 ? `You missed ${missed[0].dayName}` : `You missed ${missed.length} sessions`}
+              </div>
+              <div className={styles.cardMeta}>
+                Pick up where you left off: {first.dayName} {first.date === today ? 'today' : `on ${formatDate(first.date)}`}, and
+                the plan ends {formatDate(last.date)}. Or skip {missed.length === 1 ? 'it' : 'them'} and keep your dates.
+              </div>
+              <div className={styles.actions}>
+                <button className={styles.btnPrimary} onClick={() => { shiftPlan(missed[0].date, today); setPreviewEntry(null); }}>Move my plan</button>
+                <button className={styles.btnOutline} onClick={() => { missed.forEach(e => markScheduleEntry(e.date, 'skipped', true)); setPreviewEntry(null); }}>
+                  Skip {missed.length === 1 ? 'it' : 'them'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* ── Today: scheduled & pending ───────────────────────────────────── */}
         {activePlan && todayEntry && !todayEntry.done && !todayEntry.skipped && (() => {
           const exercises = previewExercises(todayEntry);
@@ -447,6 +483,40 @@ export default function Today() {
                       onClick={() => startSession(previewEntry)}
                     >
                       {isToday ? 'Start workout' : isPast ? 'Do it now' : 'Start early'}
+                    </button>
+                  )}
+                  {canStart && canMove && moveTo === null && (
+                    <button className={styles.moveBtn} onClick={() => setMoveTo(previewEntry.date < today ? today : previewEntry.date)}>
+                      Move this and later sessions
+                    </button>
+                  )}
+                  {canStart && canMove && moveTo !== null && (() => {
+                    const min = earliestMove(activePlan, previewEntry.date, today);
+                    const valid = moveTo >= min;
+                    const move = valid && describeMove(activePlan, previewEntry.date, moveTo);
+                    return (
+                      <div className={styles.moveForm}>
+                        <label className={styles.moveLabel}>
+                          Restart from
+                          <input type="date" value={moveTo} min={min} onChange={e => setMoveTo(e.target.value)} />
+                        </label>
+                        <div className={styles.moveHint}>
+                          {move
+                            ? `${move.first.dayName} moves to ${formatDate(move.first.date)}. The plan ends ${formatDate(move.last.date)}.`
+                            : `Pick ${formatDate(min)} or later.`}
+                        </div>
+                        <div className={styles.actions}>
+                          <button className={styles.btnOutline} onClick={() => setMoveTo(null)}>Cancel</button>
+                          <button className={styles.btnPrimary} disabled={!valid} onClick={movePreviewed}>
+                            Move {move ? `${move.count} session${move.count === 1 ? '' : 's'}` : 'plan'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  {previewEntry.skipped && (
+                    <button className={styles.moveBtn} onClick={() => { markScheduleEntry(previewEntry.date, 'skipped', false); setPreviewEntry(null); }}>
+                      Undo skip
                     </button>
                   )}
                   {isPast && !previewEntry.done && !previewEntry.skipped && (

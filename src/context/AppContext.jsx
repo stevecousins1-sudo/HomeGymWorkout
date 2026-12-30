@@ -3,6 +3,7 @@ import { authStore, auth, historyApi, settingsApi } from '../lib/api';
 import { enqueue, flush, retryParked, unsyncedWorkouts, pendingSettings, pendingHistoryEdits,
          discardParkedWorkout, subscribe as subscribeOutbox, onOpSynced, onOpFailed } from '../lib/outbox';
 import { readCache, writeCache, clearCache } from '../lib/cache';
+import { movePlan } from '../lib/planShift';
 import { PLANS } from '../data/plans';
 import { repairShiftedSchedule } from '../utils';
 
@@ -19,6 +20,7 @@ const DEFAULT_SETTINGS = {
   custom_plans: [],
   body_weight_log: [],
   has_machines: null,
+  exercise_notes: {},
 };
 
 function toSettings(row) {
@@ -310,6 +312,11 @@ export function AppProvider({ children }) {
     },
   }), [change]);
 
+  /** Move the session on `from` and all after it to training days from `start`. */
+  const shiftPlan = useCallback((from, start) => change(s => s.active_plan && {
+    active_plan: movePlan(s.active_plan, from, start),
+  }), [change]);
+
   // ── History ────────────────────────────────────────────────────────────────
   // The workout is committed to the outbox synchronously, so finishing a
   // session can never fail — the set data is durable before the network is
@@ -365,6 +372,15 @@ export function AppProvider({ children }) {
   const setRestPref = useCallback((name, duration) => change(s => ({
     rest_prefs: { ...s.rest_prefs, [name]: duration },
   })), [change]);
+
+  // One note per movement, shown every time it comes up until it's changed.
+  const setExerciseNote = useCallback((name, text) => change(s => {
+    const note = text.trim();
+    if (note === (s.exercise_notes[name] ?? '')) return null;
+    const notes = { ...s.exercise_notes, [name]: note };
+    if (!note) delete notes[name];
+    return { exercise_notes: notes };
+  }), [change]);
 
   const setTheme = useCallback((t) => {
     setThemeState(t);
@@ -454,7 +470,10 @@ export function AppProvider({ children }) {
       setGlobalUnit,
       setRestPref,
       markScheduleEntry,
+      shiftPlan,
       setTrainingMaxes,
+      exerciseNotes: settings.exercise_notes,
+      setExerciseNote,
       hasMachines: settings.has_machines,
       setHasMachines,
       retryLoad: loadUserData,

@@ -61,6 +61,12 @@ export function unlink(exercises, anchor, member) {
   return { exercises: tidy(next), anchor: member < anchor && group.includes(anchor) ? anchor - 1 : anchor };
 }
 
+/** Break a superset between `i` and the exercise after it, moving nothing. */
+export function split(exercises, i) {
+  const after = groupOf(exercises, i).filter(k => k > i);
+  return tidy(exercises.map((ex, k) => (after.includes(k) ? { ...ex, superset: '~split' } : ex)));
+}
+
 /** Reorder. Dropped between two members, an exercise joins their superset. */
 export function move(exercises, from, to) {
   const next = [...exercises];

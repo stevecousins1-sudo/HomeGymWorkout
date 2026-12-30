@@ -298,6 +298,7 @@ export default function History() {
                         {supersetLabel(shown.exercises, i) && <span className={styles.supersetTag}>{supersetLabel(shown.exercises, i)}</span>}
                         {ex.name}
                         {ex.program && <div className={styles.exPrescription}>{ex.program.kind === 'fsl' ? 'Back-off sets' : `${programLabel(ex.program)} · training max ${ex.program.tm} ${ex.program.unit}`}</div>}
+                        {ex.note && <div className={styles.exPrescription}>{ex.note}</div>}
                       </div>
                       <span className={styles.setBadge}>{doneSets.length}/{ex.sets.length} sets</span>
                     </div>

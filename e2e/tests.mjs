@@ -727,4 +727,93 @@ export default {
     await page.getByText(/Bench press — 57.5×5, 67.5×5, 77.5×5\+ kg/).waitFor();
     assert.equal(await page.getByText('Set maxes', { exact: true }).count(), 0);
   },
+
+  'missed sessions can push the plan back': async ({ page, API, WEB }) => {
+    const at = (n, dayName) => ({ date: day(n), dayName, week: 1, done: false, skipped: false });
+    // Training every day, so the dates here don't depend on today's weekday.
+    const acc = await account(API, { settings: { active_plan: { planId: 'x', planName: 'My plan', startDate: day(-3),
+      schedule: [{ ...at(-3, 'Push A'), done: true }, at(-2, 'Pull A'), at(-1, 'Legs A'), at(0, 'Push B'), at(1, 'Pull B'), at(2, 'Legs B'), at(3, 'Upper A')] } } });
+    await signIn(page, WEB, acc);
+    await page.getByText('You missed 2 sessions').waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/move-missed.png' });
+    await page.getByText('Move my plan').click();
+    const plan = async () => (await acc.api('/api/settings')).active_plan.schedule.map(e => `${e.date} ${e.dayName}`);
+    await poll(async () => assert.deepEqual(await plan(), [`${day(-3)} Push A`, ...['Pull A', 'Legs A', 'Push B', 'Pull B', 'Legs B', 'Upper A'].map((n, i) => `${day(i)} ${n}`)]));
+    assert.equal(await page.getByText(/You missed/).count(), 0);
+    await page.locator('[class*="cardTitle"]', { hasText: 'Pull A' }).waitFor();
+
+    // Off for a few days from tomorrow's session.
+    await page.locator('[class*="stripChip"]').nth(2).click();
+    await page.getByText('Move this and later sessions').click();
+    await page.locator('input[type=date]').fill(day(4));
+    if (process.env.SHOTS) await page.locator('[class*="moveForm"]').screenshot({ path: process.env.SHOTS + '/move-form.png' });
+    await page.getByText('Move 5 sessions').click();
+    await poll(async () => assert.deepEqual((await plan()).slice(0, 3), [`${day(-3)} Push A`, `${day(0)} Pull A`, `${day(4)} Legs A`]));
+  },
+
+  'missed sessions can be skipped, and un-skipped': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { active_plan: { ...planToday('Push A'), schedule: [{ date: day(-1), dayName: 'Legs A', week: 1, done: false, skipped: false }, ...planToday('Push A').schedule] } } });
+    await signIn(page, WEB, acc);
+    await page.getByText('You missed Legs A').waitFor();
+    await page.getByText('Skip it', { exact: true }).click();
+    await poll(async () => assert.deepEqual((await acc.api('/api/settings')).active_plan.schedule.map(e => e.skipped), [true, false]));
+    await page.locator('[class*="stripChip"]').first().click();
+    await page.getByText('Undo skip').click();
+    await page.getByText('You missed Legs A').waitFor();
+  },
+
+  'the builder sets sets, reps and supersets across muscle groups': async ({ page, API, WEB }) => {
+    const acc = await account(API);
+    await signIn(page, WEB, acc, '/workout');
+    await page.getByText('Build custom workout').click();
+    const pick = async (group, name) => {
+      await page.locator('[class*="catCard"]', { hasText: group }).click();
+      await page.getByPlaceholder(/^Search [A-Z]/).fill(name);
+      await page.locator('[class*="exRow"]', { has: page.getByText(name, { exact: true }) }).click();
+      await page.getByText('← Back').click();
+    };
+    await pick('Chest', 'Bench press');
+    await pick('Lats', 'Barbell row');
+    await pick('Obliques', 'Plank');
+    await page.getByText(/Sets, reps & supersets/).click();
+    await page.getByLabel('More sets of Bench press').click();
+    await page.getByLabel('Bench press reps').fill('6');
+    await page.getByLabel('More seconds of Plank').click();
+    await page.getByLabel('Move Plank up').click();
+    await page.getByText('+ Superset these two').first().click();
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert.ok(over <= 0);
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/builder.png' });
+    await page.getByText(/^Start Workout/).click();
+    await page.getByText('Finish', { exact: true }).waitFor();
+    assert.deepEqual(await names(page), ['Bench press', 'Plank', 'Barbell row']);
+    assert.deepEqual(await page.locator('[class*="exercisePrescription"]').allTextContents(), ['4×6', '3×35s', '3×10']);
+    assert.deepEqual(await page.locator('[class*="exerciseCard"] [class*="supersetTag"]').allTextContents(), ['A1', 'A2']);
+  },
+
+  'a note on an exercise comes back next time': async ({ page, API, WEB }) => {
+    const acc = await account(API, { settings: { templates: template(['Bench press', '1×5'], ['Barbell row', '1×5']), rest_prefs: { 'Bench press': 300 } } });
+    await startTemplate(page, WEB, acc);
+    const c = card(page, 'Bench press');
+    const [row, last] = await Promise.all([c.locator('[class*="exerciseActions"]').boundingBox(), c.getByText('Swap ↕').boundingBox()]);
+    assert.ok(last.x + last.width <= row.x + row.width + 1 && row.height < 40, `action row doesn't fit: ${JSON.stringify([row, last])}`);
+    await c.getByLabel('Note for Bench press').click();
+    await page.locator('textarea[aria-label="Note for Bench press"]').fill('Pins on 4');
+    await weights(c).first().click();
+    await c.getByText('Pins on 4').waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/note.png' });
+    await poll(async () => assert.deepEqual((await acc.api('/api/settings')).exercise_notes, { 'Bench press': 'Pins on 4' }));
+    await weights(c).first().fill('80'); await reps(c).first().fill('5'); await ticks(c).first().click();
+    await save(page);
+    assert.equal((await synced(acc))[0].exercises[0].note, 'Pins on 4');
+    await page.locator('[class*="cardName"]').first().click();
+    await page.getByText('Pins on 4').waitFor();
+
+    await page.reload();
+    await startTemplate(page, WEB, acc);
+    await card(page, 'Bench press').getByText('Pins on 4').click();
+    await page.locator('textarea[aria-label="Note for Bench press"]').fill('');
+    await weights(card(page, 'Bench press')).first().click();
+    await poll(async () => assert.deepEqual((await acc.api('/api/settings')).exercise_notes, {}));
+  },
 };

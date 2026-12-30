@@ -130,6 +130,11 @@ templates, unit and rest preferences — hangs off `useApp()`.
   never write a computed one back. Its sets carry `goal`/`pct`/`plus`, and logged
   exercises carry `program`, which has to survive the draft and the save. The plan
   has `rotate: true`: sessions run in order from the start date, not by weekday.
+- **Moving a plan** (`lib/planShift.js`) keeps session order and training weekdays, and
+  sets `active_plan.moved` so `repairShiftedSchedule()` leaves the dates alone.
+  Sessions are looked up by date, so two must never share one.
+- **Exercise notes**: `exercise_notes` is one lasting note per movement name;
+  `ex.note` is what was written in that session, kept in the draft and history.
 - **Units** resolve through `resolveUnit()`: the movement's own preference, then
   `unit_prefs['*']` (picked for all), then the default (barbell kg, else lb).
 - **Dates** are local calendar days as `'YYYY-MM-DD'`. Use `todayISO()`,

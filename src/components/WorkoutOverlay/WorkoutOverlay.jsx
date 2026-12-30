@@ -69,7 +69,8 @@ function getExerciseHistory(exName, history, limit = 4) {
 
 export default function WorkoutOverlay({ workoutName, dayName, exercises: exercisesProp, isPlanWorkout, scheduleDate = null, hasMachines = true, draft = null, program = null, onComplete, onClose }) {
   const { addHistory, markScheduleEntry, unitPrefs, setUnitPref,
-          restPrefs, setRestPref, history, customMovements, addCustomMovement, bodyWeightLog } = useApp();
+          restPrefs, setRestPref, history, customMovements, addCustomMovement, bodyWeightLog,
+          exerciseNotes, setExerciseNote } = useApp();
   const navigate = useNavigate();
   // Owned here (not by the hook) so a resumed session keeps its original
   // start time and the timer doesn't reset to zero on reload.
@@ -113,6 +114,7 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
   const [supersetIdx, setSupersetIdx]               = useState(null);
   const [nextUp, setNextUp]                         = useState(null);
   // The hold being timed: { exIdx, setIdx, seconds }. Covers the whole workout.
+  const [noteIdx, setNoteIdx]                       = useState(null);
   const [hold, setHold]                             = useState(null);
   const [historyOpen, setHistoryOpen]               = useState(new Set());
   const [flashSet, setFlashSet]                     = useState(null);
@@ -629,10 +631,13 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
       markScheduleEntry(planned, 'done', true);
       markScheduleEntry(planned, 'skipped', false);
     }
-    const exerciseData = exercises.map(ex => ({
+    exercises.forEach(ex => { if (ex.note != null) setExerciseNote(ex.name, ex.note); });
+    const exerciseData = exercises.map((ex, i) => ({
       name: ex.name, unit: units[ex.name], prescription: ex.prescription, timed: isTimedExercise(ex),
       ...(ex.program && { program: ex.program }),
       ...(ex.superset && { superset: ex.superset }),
+      // Once, when a lift is on two cards.
+      ...(ex.note?.trim() && exercises.findIndex(e => e.name === ex.name) === i && { note: ex.note.trim() }),
       // RPE is what lets the next session autoregulate — it has to survive the save.
       sets: ex.sets.map(s => {
         const drops = cleanDrops(s.drops);
@@ -788,6 +793,15 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
     setSupersetIdx(next.anchor);
     setNextUp(null);
     setWarmupPrompt(null);
+  }
+
+  // ── Exercise notes ───────────────────────────────────────────────────────────
+  // `ex.note` is what was written this session, and is logged with it. Whatever
+  // was written last also stays with the movement and shows up next time.
+  const noteFor = ex => ex.note ?? exerciseNotes[ex.name] ?? '';
+
+  function editNote(name, note) {
+    setExercises(prev => prev.map(ex => (ex.name === name ? { ...ex, note } : ex)));
   }
 
   // ── Create & add custom exercise ─────────────────────────────────────────────
@@ -1118,6 +1132,21 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                   )}
                 </div>
 
+                {!collapsedMode && noteIdx === exIdx && (
+                  <textarea
+                    className={styles.noteInput}
+                    aria-label={`Note for ${ex.name}`}
+                    placeholder="Seat height, grip, how it felt…"
+                    rows={2} maxLength={300} autoFocus
+                    value={noteFor(ex)}
+                    onChange={e => editNote(ex.name, e.target.value)}
+                    onBlur={() => { if (ex.note != null) setExerciseNote(ex.name, ex.note); setNoteIdx(null); }}
+                  />
+                )}
+                {!collapsedMode && noteIdx !== exIdx && noteFor(ex).trim() && (
+                  <button className={styles.noteText} onClick={() => setNoteIdx(exIdx)}>{noteFor(ex)}</button>
+                )}
+
                 {!collapsedMode && (
                   <>
                     <div className={styles.exerciseActions}>
@@ -1143,6 +1172,11 @@ export default function WorkoutOverlay({ workoutName, dayName, exercises: exerci
                             onClick={() => setSupersetIdx(exIdx)}
                           >🔗</button>
                         )}
+                        <button
+                          className={styles.actionBtn}
+                          aria-label={`Note for ${ex.name}`}
+                          onClick={() => setNoteIdx(exIdx)}
+                        >📝</button>
                         <button className={styles.actionBtn} onClick={() => { setSwapSearch(''); setSwapIdx(exIdx); }}>Swap ↕</button>
                       </div>
                     </div>

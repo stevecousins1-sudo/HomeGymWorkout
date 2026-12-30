@@ -113,7 +113,7 @@ export function todayISO() {
  */
 export function repairShiftedSchedule(activePlan, planDef) {
   const stored = activePlan?.schedule;
-  if (!stored?.length || !activePlan.startDate || !planDef) return activePlan;
+  if (!stored?.length || !activePlan.startDate || activePlan.moved || !planDef) return activePlan;
 
   const expected = generateSchedule(planDef, activePlan.startDate);
   if (expected.length !== stored.length) return activePlan;

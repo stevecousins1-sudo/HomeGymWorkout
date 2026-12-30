@@ -1,6 +1,9 @@
 import { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MOVEMENTS, searchMovements } from '../../data/movements';
+import { DEFAULT_HOLD_SECONDS, isHold } from '../../lib/holds';
+import { formatExercise } from '../../lib/prescription';
+import { groupOf, link, move, split, supersetLabel, tidy } from '../../lib/supersets';
 import MovementForm from '../MovementForm/MovementForm';
 import styles from './WorkoutBuilder.module.css';
 
@@ -13,18 +16,34 @@ const CATEGORIES = [
   { name: 'Core',      muscles: 'Abs · Obliques · Lower back' },
 ];
 
-// 3 sets × 1 min work + 2 × 1.5 min rest + 2 min setup between exercises
-function estimateMinutes(count) {
-  if (count === 0) return 0;
-  const perExercise = 3 * 1 + 2 * 1.5; // 6 min
-  const setupTime   = Math.max(0, count - 1) * 2;
-  return Math.round(count * perExercise + setupTime);
+const MAX_SETS = 10;
+
+// A minute a set, 90 seconds between rounds (a superset shares its rests), and
+// two minutes to set up each exercise after the first.
+function estimateMinutes(items) {
+  const work = items.reduce((total, item) => total + item.sets, 0);
+  const rest = items.reduce((total, item, i) => {
+    const group = groupOf(items, i);
+    return group[0] === i ? total + (Math.max(...group.map(k => items[k].sets)) - 1) * 1.5 : total;
+  }, 0);
+  return Math.round(work + rest + Math.max(0, items.length - 1) * 2);
+}
+
+const newItem = movement => {
+  const timed = isHold(movement.name, '', movement);
+  return { name: movement.name, category: movement.category, timed, sets: 3, reps: timed ? DEFAULT_HOLD_SECONDS : 10 };
+};
+
+function workoutName(items) {
+  const categories = [...new Set(items.map(item => item.category))];
+  return categories.length <= 2 ? `${categories.join(' & ')} Day` : 'Custom Workout';
 }
 
 export default function WorkoutBuilder({ onStart, onClose }) {
   const { customMovements, addCustomMovement, setUnitPref } = useApp();
   const [category, setCategory] = useState(null);
-  const [selected, setSelected] = useState([]); // array of movement objects
+  const [selected, setSelected] = useState([]); // { name, category, timed, sets, reps, superset? }
+  const [arranging, setArranging] = useState(false);
   const [creating, setCreating] = useState(false);
   const [search, setSearch]     = useState('');
 
@@ -33,7 +52,7 @@ export default function WorkoutBuilder({ onStart, onClose }) {
   function handleCreateMovement(movement, unit) {
     addCustomMovement(movement);
     setUnitPref(movement.name, unit);
-    setSelected(prev => [...prev, movement]);
+    setSelected(prev => [...prev, newItem(movement)]);
     setCreating(false);
   }
 
@@ -41,21 +60,31 @@ export default function WorkoutBuilder({ onStart, onClose }) {
     setSelected(prev => {
       const exists = prev.some(m => m.name === movement.name);
       return exists
-        ? prev.filter(m => m.name !== movement.name)
-        : [...prev, movement];
+        ? tidy(prev.filter(m => m.name !== movement.name))
+        : [...prev, newItem(movement)];
     });
   }
 
   function handleStart() {
     if (selected.length === 0) return;
     onStart({
-      name: `${category} Day`,
-      dayName: `${category} Day`,
-      exercises: selected.map(m => `${m.name} — 3×10`),
+      name: workoutName(selected),
+      dayName: workoutName(selected),
+      exercises: selected.map(m => formatExercise(m.name, `${m.sets}×${m.reps || (m.timed ? DEFAULT_HOLD_SECONDS : 10)}${m.timed ? 's' : ''}`, m.superset)),
     });
   }
 
-  const est = estimateMinutes(selected.length);
+  const update = (i, fields) => setSelected(prev => prev.map((m, k) => (k === i ? { ...m, ...fields } : m)));
+
+  function remove(i) {
+    const next = tidy(selected.filter((_, k) => k !== i));
+    setSelected(next);
+    if (!next.length) setArranging(false);
+  }
+
+  const count = `${selected.length} exercise${selected.length !== 1 ? 's' : ''}`;
+
+  const est = estimateMinutes(selected);
 
   // Movements the user added themselves belong here just as much as the
   // built-in library — this list is "everything I can train", not "everything
@@ -74,6 +103,83 @@ export default function WorkoutBuilder({ onStart, onClose }) {
     return searchMovements(allMovements.filter(m => m.category === category), search);
   }, [category, allMovements, search]);
 
+  const nextBar = selected.length > 0 && (
+    <div className={styles.bottomBar}>
+      <button className={styles.startFullBtn} onClick={() => setArranging(true)}>
+        Sets, reps & supersets · {count}
+      </button>
+    </div>
+  );
+
+  // ── Step 3: sets, reps, order and supersets ─────────────────
+  if (arranging) {
+    return (
+      <div className={styles.overlay}>
+        <div className={styles.header}>
+          <button className={styles.backBtn} onClick={() => setArranging(false)}>← Back</button>
+          <span className={styles.headerTitle}>{workoutName(selected)}</span>
+          <div className={styles.spacer} />
+        </div>
+        <div className={styles.scrollArea}>
+          {selected.map((m, i) => {
+            const label  = supersetLabel(selected, i);
+            const linked = groupOf(selected, i).includes(i + 1);
+            const step   = m.timed ? 5 : 1;
+            const reps   = parseInt(m.reps, 10) || 0;
+            const unit   = m.timed ? 'seconds' : 'reps';
+            return (
+              <div key={m.name}>
+                <div className={`${styles.planCard}${label ? ' ' + styles.planCardLinked : ''}`}>
+                  <div className={styles.planTop}>
+                    <span className={styles.planName}>
+                      {label && <span className={styles.supersetTag}>{label}</span>}
+                      {m.name}
+                    </span>
+                    <button className={styles.planIcon} aria-label={`Move ${m.name} up`} disabled={i === 0} onClick={() => setSelected(move(selected, i, i - 1))}>↑</button>
+                    <button className={styles.planIcon} aria-label={`Move ${m.name} down`} disabled={i === selected.length - 1} onClick={() => setSelected(move(selected, i, i + 1))}>↓</button>
+                    <button className={styles.planIcon} aria-label={`Remove ${m.name}`} onClick={() => remove(i)}>✕</button>
+                  </div>
+                  <div className={styles.planNumbers}>
+                    <button className={styles.stepBtn} aria-label={`Fewer sets of ${m.name}`} disabled={m.sets <= 1} onClick={() => update(i, { sets: m.sets - 1 })}>−</button>
+                    <span className={styles.stepVal}><b>{m.sets}</b> set{m.sets === 1 ? '' : 's'}</span>
+                    <button className={styles.stepBtn} aria-label={`More sets of ${m.name}`} disabled={m.sets >= MAX_SETS} onClick={() => update(i, { sets: m.sets + 1 })}>+</button>
+                    <span className={styles.planTimes}>×</span>
+                    <button className={styles.stepBtn} aria-label={`Fewer ${unit} of ${m.name}`} disabled={reps <= step} onClick={() => update(i, { reps: reps - step })}>−</button>
+                    <label className={styles.stepVal}>
+                      <input
+                        className={styles.repsInput}
+                        type="number" inputMode="numeric" min="1"
+                        aria-label={`${m.name} ${unit}`}
+                        value={m.reps}
+                        onChange={e => update(i, { reps: e.target.value === '' ? '' : Math.min(999, Math.max(0, parseInt(e.target.value, 10) || 0)) })}
+                      />
+                      {m.timed ? 'sec' : 'reps'}
+                    </label>
+                    <button className={styles.stepBtn} aria-label={`More ${unit} of ${m.name}`} onClick={() => update(i, { reps: reps + step })}>+</button>
+                  </div>
+                </div>
+                {i < selected.length - 1 && (
+                  <button
+                    className={`${styles.linkBtn}${linked ? ' ' + styles.linkBtnOn : ''}`}
+                    aria-pressed={linked}
+                    onClick={() => setSelected(linked ? split(selected, i) : link(selected, i, i + 1).exercises)}
+                  >
+                    {linked ? '🔗 Superset · tap to split' : '+ Superset these two'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className={styles.bottomBar}>
+          <button className={styles.startFullBtn} onClick={handleStart}>
+            Start Workout · {count} · ~{est} min
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // ── Step 1: category selection ──────────────────────────────
   if (!category) {
     return (
@@ -90,14 +196,20 @@ export default function WorkoutBuilder({ onStart, onClose }) {
               <button
                 key={cat.name}
                 className={styles.catCard}
-                onClick={() => { setCategory(cat.name); setSelected([]); }}
+                onClick={() => { setCategory(cat.name); setSearch(''); }}
               >
-                <div className={styles.catName}>{cat.name}</div>
+                <div className={styles.catName}>
+                  {cat.name}
+                  {selected.some(m => m.category === cat.name) && (
+                    <span className={styles.customBadge}>{selected.filter(m => m.category === cat.name).length} picked</span>
+                  )}
+                </div>
                 <div className={styles.catMuscles}>{cat.muscles}</div>
               </button>
             ))}
           </div>
         </div>
+        {nextBar}
       </div>
     );
   }
@@ -106,7 +218,7 @@ export default function WorkoutBuilder({ onStart, onClose }) {
   return (
     <div className={styles.overlay}>
       <div className={styles.header}>
-        <button className={styles.backBtn} onClick={() => { setCategory(null); setSelected([]); }}>
+        <button className={styles.backBtn} onClick={() => { setCategory(null); setCreating(false); }}>
           ← Back
         </button>
         <span className={styles.headerTitle}>{category}</span>
@@ -124,7 +236,7 @@ export default function WorkoutBuilder({ onStart, onClose }) {
           ? <span className={styles.estimateHint}>Tap exercises to add them to your workout</span>
           : (
             <>
-              <span className={styles.estimatePill}>{selected.length} exercise{selected.length !== 1 ? 's' : ''}</span>
+              <span className={styles.estimatePill}>{count}</span>
               <span className={styles.estimateDot}>·</span>
               <span className={styles.estimatePill}>~{est} min incl. rest</span>
             </>
@@ -192,13 +304,7 @@ export default function WorkoutBuilder({ onStart, onClose }) {
         <div className={styles.listPad} />
       </div>
 
-      {selected.length > 0 && (
-        <div className={styles.bottomBar}>
-          <button className={styles.startFullBtn} onClick={handleStart}>
-            Start Workout · {selected.length} exercise{selected.length !== 1 ? 's' : ''} · ~{est} min
-          </button>
-        </div>
-      )}
+      {nextBar}
     </div>
   );
 }

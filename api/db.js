@@ -43,6 +43,7 @@ async function initDb() {
     ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS body_weight_log JSONB DEFAULT '[]';
     ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS theme TEXT DEFAULT 'auto';
     ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS has_machines JSONB;
+    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS exercise_notes JSONB DEFAULT '{}';
     ALTER TABLE history ADD COLUMN IF NOT EXISTS notes TEXT;
     -- Chosen by the client when a workout is saved, so a create that is retried
     -- because its response got lost returns the first row instead of adding another.
